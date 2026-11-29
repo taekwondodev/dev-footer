@@ -1,5 +1,5 @@
-// Transcript rows for dev's workspace messages, drawn from `details`: `/workspace` answers,
-// continued tasks and sweep receipts (`dev/workspace`), receipts
+// Transcript rows for dev's workspace messages, drawn from `details`: `/workspace` answers
+// and sweep receipts (`dev/workspace`), receipts
 // that changed nothing (`dev/workspace-receipt` entries), admissions refused for review
 // (`dev/workspace-refusal` entries) and switches (`dev/workspace-switch`). A `/workspace`
 // answer without `details` is a sentence for the user; it is drawn whole under the title.
@@ -138,7 +138,6 @@ function table(rows: readonly Row[]): Line[] {
 
 const MOMENTS: Record<string, string> = {
   allocation: 'before creating a worktree',
-  replacement: 'when switching conversations',
   quit: 'at quit',
 }
 
@@ -375,26 +374,6 @@ const rows = (lines: readonly Line[], expanded: boolean, theme: Theme): Componen
 // open a row of its own.
 const facts = (value: unknown): unknown => plainDeep(value, oneLine)
 
-// Continuing a paused task is one row, as a switch is: the checkout, its head and the changed
-// files earlier work left; ctrl+o adds the task and that its earlier messages are not here.
-function joinLines(theme: Theme, details: Fields, expanded: boolean, hints: Hints): Line[] {
-  const path = text(details.path)
-  const worktree = path !== undefined && basename(path) === details.workspaceId ? path : undefined
-  const where = place(theme, { workspaceId: details.workspaceId, path, origin: worktree === undefined ? undefined : 'managed' })
-  const branch = head(theme, details.head)
-  const changed = typeof details.changedFiles === 'number' && details.changedFiles > 0 ? details.changedFiles : 0
-  const files = changed === 0 ? '' : theme.fg('muted', ` · ${changed} changed ${changed === 1 ? 'file' : 'files'}`)
-  const more: Line[] = [
-    ...(worktree === undefined ? [] : [labelled(theme, 'path', { text: shortPath(worktree), color: 'muted', path: true })]),
-    ...(typeof details.taskId === 'string' ? [labelled(theme, 'task', { text: details.taskId, color: 'muted' })] : []),
-    labelled(theme, 'history', { text: 'earlier messages are not in this conversation', color: 'muted' }),
-  ]
-  return [
-    header(theme, 'workspace continued', [where, branch].filter(cell => cell !== '').join(GAP) + files, hintOf(expanded, hints)),
-    ...(expanded ? more : []),
-  ]
-}
-
 const contentText = (content: unknown): string =>
   typeof content === 'string'
     ? content
@@ -412,7 +391,6 @@ function answerLines(theme: Theme, content: unknown): Line[] {
 export const workspaceMessageRenderer: MessageRenderer = (message, options, theme) => {
   const details = facts(message.details)
   if (!isObject(details)) return rows(answerLines(theme, message.content), true, theme)
-  if (details.kind === 'join') return rows(joinLines(theme, details, options.expanded, options), options.expanded, theme)
   if (details.kind === 'sweep' && isObject(details.receipt))
     return rows(sweepLines(theme, details.receipt, options.expanded, options), options.expanded, theme)
   return rows(reportLines(theme, details, options.expanded, options), options.expanded, theme)
