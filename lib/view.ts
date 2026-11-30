@@ -19,6 +19,7 @@ export interface Child {
   readonly coordinator: boolean
   readonly access?: string
   readonly model?: string
+  readonly effort?: string
   readonly context?: { readonly percent: number | null }
   readonly startedAt: number
   readonly completedAt?: number
@@ -74,6 +75,7 @@ const isChild = (value: unknown): value is Child =>
   typeof value.coordinator === 'boolean' &&
   optional(value.access, 'string') &&
   optional(value.model, 'string') &&
+  optional(value.effort, 'string') &&
   (value.context === undefined ||
     (isObject(value.context) && (value.context.percent === null || finite(value.context.percent)))) &&
   finite(value.startedAt) &&

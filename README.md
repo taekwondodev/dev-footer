@@ -8,9 +8,6 @@
 
 ## Install
 
-Clone directly into Pi's global extension directory:
-
 ```sh
-mkdir -p ~/.pi/agent/extensions
-git clone https://github.com/taekwondodev/dev-footer.git ~/.pi/agent/extensions/dev-footer
+pi install git:github.com/taekwondodev/dev-footer
 ```

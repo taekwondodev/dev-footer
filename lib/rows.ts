@@ -67,7 +67,7 @@ const invokedSkill = (prompt: unknown): string | undefined => {
 
 const roleOf = (fields: Fields): Role => ({
   ...(text(fields.invokedSkill) === undefined ? {} : { skill: text(fields.invokedSkill)! }),
-  coordinator: fields.coordinator === true,
+  coordinator: fields.coordinate === true,
   ...(text(fields.access) === undefined ? {} : { access: text(fields.access)! }),
 })
 
