@@ -2,6 +2,9 @@
   "name": "dev-footer",
   "version": "0.1.0",
   "type": "module",
+  "scripts": {
+    "check": "node check.mjs"
+  },
   "pi": {
     "extensions": ["./index.ts"]
   }

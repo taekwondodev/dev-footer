@@ -2,8 +2,10 @@
 // ctrl+o trail and the full answer. Renderers only look up the cache; a finished read
 // asks for one redraw.
 import { open } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { isObject, shortPath, text } from './fields.ts'
 import { plain } from './header.ts'
+
+export { shortPath }
 
 export const SESSION_LIMIT_BYTES = 8 * 1024 * 1024
 const CACHED_SESSIONS = 64
@@ -13,16 +15,6 @@ export type SessionRead =
   | { readonly state: 'missing' }
   | { readonly state: 'oversized'; readonly bytes: number }
   | { readonly state: 'ready'; readonly trail: readonly (readonly string[])[]; readonly answer?: string }
-
-type Fields = Record<string, unknown>
-const isObject = (value: unknown): value is Fields =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-const text = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined)
-
-export const shortPath = (path: string, cwd: string | undefined, home = homedir()): string => {
-  if (cwd !== undefined && path.startsWith(`${cwd}/`)) return path.slice(cwd.length + 1)
-  return path === home || path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path
-}
 
 // The same redaction as dev's live activity: secret-like values, and URL path segments of
 // 20 or more characters that mix letters and digits, such as bot or webhook tokens.

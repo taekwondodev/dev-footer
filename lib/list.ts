@@ -45,25 +45,56 @@ const byStatus = (left: Child, right: Child): number =>
     ? left.startedAt - right.startedAt
     : (right.completedAt ?? right.startedAt) - (left.completedAt ?? left.startedAt))
 
+export interface OrderedRow {
+  readonly child: Child
+  readonly leaf: boolean
+  readonly live: boolean
+}
+
 // Roots by status, each followed by its own leaves by status. A group with a running leaf ranks
 // by its most active member, so a settled coordinator never hides live work below finished rows.
-export function ordered(children: readonly Child[]): { readonly child: Child; readonly leaf: boolean; readonly live: boolean }[] {
-  const ids = new Set(children.map(child => child.id))
-  const isRoot = (child: Child) => child.parent === undefined || !ids.has(child.parent)
-  const leavesOf = (root: Child) => children.filter(child => !isRoot(child) && child.parent === root.id)
-  const rank = (root: Child) => Math.min(...[root, ...leavesOf(root)].map(child => STATUS_ORDER[child.status]))
-  return children
-    .filter(isRoot)
-    .toSorted((left, right) => rank(left) - rank(right) || byStatus(left, right))
-    .flatMap(root => {
-      const live = rank(root) <= STATUS_ORDER.waiting
-      return [
-        { child: root, leaf: false, live },
-        ...leavesOf(root)
-          .toSorted(byStatus)
-          .map(child => ({ child, leaf: true, live })),
-      ]
-    })
+export function ordered(children: readonly Child[]): OrderedRow[] {
+  const ids = new Set<string>()
+  for (const child of children) ids.add(child.id)
+
+  const roots: Child[] = []
+  const leavesByParent = new Map<string, Child[]>()
+  for (const child of children) {
+    if (child.parent === undefined || !ids.has(child.parent)) {
+      roots.push(child)
+    } else {
+      const list = leavesByParent.get(child.parent)
+      if (list === undefined) leavesByParent.set(child.parent, [child])
+      else list.push(child)
+    }
+  }
+
+  const rankByRoot = new Map<string, number>()
+  for (const root of roots) {
+    let best = STATUS_ORDER[root.status]
+    const leaves = leavesByParent.get(root.id)
+    if (leaves !== undefined) {
+      for (const leaf of leaves) {
+        const order = STATUS_ORDER[leaf.status]
+        if (order < best) best = order
+      }
+    }
+    rankByRoot.set(root.id, best)
+  }
+
+  roots.sort((left, right) => rankByRoot.get(left.id)! - rankByRoot.get(right.id)! || byStatus(left, right))
+
+  const result: OrderedRow[] = []
+  for (const root of roots) {
+    const live = rankByRoot.get(root.id)! <= STATUS_ORDER.waiting
+    result.push({ child: root, leaf: false, live })
+    const leaves = leavesByParent.get(root.id)
+    if (leaves !== undefined) {
+      leaves.sort(byStatus)
+      for (const child of leaves) result.push({ child, leaf: true, live })
+    }
+  }
+  return result
 }
 
 const elapsed = (child: Child, now: number): number => (child.completedAt ?? now) - child.startedAt
@@ -164,9 +195,16 @@ function commandsRow(theme: Theme, commands: WorkView['commands']): string {
   return row + theme.fg('dim', ' · ') + theme.fg('warning', `quiet: ${silent}`)
 }
 
-export function listRows(theme: Theme, view: WorkView | undefined, width: number, now: number, frame = 0): string[] {
+export function listRows(
+  theme: Theme,
+  view: WorkView | undefined,
+  width: number,
+  now: number,
+  frame = 0,
+  preordered?: readonly OrderedRow[],
+): string[] {
   if (view === undefined || width <= 0) return []
-  const rows = ordered(view.children)
+  const rows = preordered ?? ordered(view.children)
   const shown = rows.slice(0, LIST_ROWS)
   const hidden = rows.slice(LIST_ROWS).map(row => row.child)
   const columns: Columns = {
@@ -179,12 +217,10 @@ export function listRows(theme: Theme, view: WorkView | undefined, width: number
   const lines = shown.map(row => childRow(theme, row, columns, width, now, frame))
   const commands = view.commands.running
   // Running commands close the live rows, above the settled ones and the overflow.
-  if (commands > 0)
-    lines.splice(
-      shown.findIndex(row => !row.live) === -1 ? shown.length : shown.findIndex(row => !row.live),
-      0,
-      commandsRow(theme, view.commands),
-    )
+  if (commands > 0) {
+    const firstSettled = shown.findIndex(row => !row.live)
+    lines.splice(firstSettled === -1 ? shown.length : firstSettled, 0, commandsRow(theme, view.commands))
+  }
   if (hidden.length > 0) lines.push(overflowRow(theme, hidden))
   if (view.blocks.agentsBlocked) lines.push(notice(theme, 'subscription exhausted: new agents blocked'))
   if (view.blocks.reactivationSuspended) lines.push(notice(theme, 'lead failed: automatic reactivation suspended'))

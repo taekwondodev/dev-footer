@@ -7,29 +7,13 @@
 // its long path; a listed workspace also shows its head, the branch checked out there or the
 // commit when detached. ctrl+o adds paths, reasons, next actions and the rows a collapsed
 // sweep leaves out.
-import { homedir } from 'node:os'
 import { basename } from 'node:path'
 import type { EntryRenderer, MessageRenderer, Theme, ThemeColor } from '@earendil-works/pi-coding-agent'
 import { Box, type Component, sliceByColumn, Text, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui'
+import { EXPAND, type Fields, type Hints, isObject, objects, shortPath, strings, text } from './fields.ts'
 import { cause, hinted, oneLine, panel, plain, plainDeep } from './header.ts'
 
-type Fields = Record<string, unknown>
-const isObject = (value: unknown): value is Fields =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-const text = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined)
-const objects = (value: unknown): Fields[] => (Array.isArray(value) ? value.filter(isObject) : [])
-const strings = (value: unknown): string[] =>
-  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
-
-const EXPAND = 'app.tools.expand'
-
-interface Hints {
-  readonly keyText: (binding: typeof EXPAND) => string
-}
-
-const HOME = homedir()
 const shortId = (id: unknown): string => (typeof id === 'string' ? id.slice(0, 8) : '')
-const shortPath = (path: string): string => (path === HOME || path.startsWith(`${HOME}/`) ? `~${path.slice(HOME.length)}` : path)
 
 const place = (theme: Theme, fields: Fields): string => {
   const id = shortId(fields.workspaceId)

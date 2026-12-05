@@ -26,33 +26,147 @@ const entryCost = (entry: SessionEntry): number => {
   }
 }
 
+interface BranchAccumulator {
+  cacheHit: number | undefined
+  lastRequestAt: number | undefined
+  completedRuns: number[]
+  inRun: boolean
+  currentRun: number
+}
+
+const createBranchAccumulator = (): BranchAccumulator => ({
+  cacheHit: undefined,
+  lastRequestAt: undefined,
+  completedRuns: [],
+  inRun: false,
+  currentRun: 0,
+})
+
+function foldBranchEntry(acc: BranchAccumulator, entry: SessionEntry): void {
+  if (entry.type === 'usage') acc.lastRequestAt = Date.parse(entry.timestamp)
+  if (entry.type !== 'message') return
+  const { message } = entry
+  if (message.role === 'user') {
+    if (acc.inRun && acc.currentRun > 0) {
+      acc.completedRuns.push(acc.currentRun)
+      if (acc.completedRuns.length > SPARK_RUNS) acc.completedRuns.shift()
+    }
+    acc.inRun = false
+    acc.currentRun = 0
+  }
+  if (message.role !== 'assistant') return
+  acc.lastRequestAt = Date.parse(entry.timestamp)
+  const prompt = message.usage.input + message.usage.cacheRead + message.usage.cacheWrite
+  if (prompt > 0) acc.cacheHit = (message.usage.cacheRead / prompt) * 100
+  if (!acc.inRun) {
+    acc.inRun = true
+    acc.currentRun = 0
+  }
+  acc.currentRun += message.usage.totalTokens
+}
+
+function buildSnapshot(cost: number, acc: BranchAccumulator): SessionStats {
+  const runs =
+    acc.inRun && acc.currentRun > 0
+      ? [...acc.completedRuns, acc.currentRun].slice(-SPARK_RUNS)
+      : [...acc.completedRuns]
+  return {
+    cost,
+    ...(acc.cacheHit === undefined ? {} : { cacheHit: acc.cacheHit }),
+    runs,
+    ...(acc.lastRequestAt === undefined || Number.isNaN(acc.lastRequestAt) ? {} : { lastRequestAt: acc.lastRequestAt }),
+  }
+}
+
+const sameEntry = (left: SessionEntry | undefined, right: SessionEntry | undefined): boolean =>
+  left === right || (left !== undefined && right !== undefined && typeof left.id === 'string' && left.id === right.id)
+
 // Cost covers every entry, like Pi's footer; the rest follows the active branch.
 export function sessionStats(entries: readonly SessionEntry[], branch: readonly SessionEntry[]): SessionStats {
   let cost = 0
   for (const entry of entries) cost += entryCost(entry)
+  const acc = createBranchAccumulator()
+  for (const entry of branch) foldBranchEntry(acc, entry)
+  return buildSnapshot(cost, acc)
+}
 
-  let cacheHit: number | undefined
-  let lastRequestAt: number | undefined
-  const runs: number[] = []
-  let inRun = false
-  for (const entry of branch) {
-    if (entry.type === 'usage') lastRequestAt = Date.parse(entry.timestamp)
-    if (entry.type !== 'message') continue
-    const { message } = entry
-    if (message.role === 'user') inRun = false
-    if (message.role !== 'assistant') continue
-    lastRequestAt = Date.parse(entry.timestamp)
-    const prompt = message.usage.input + message.usage.cacheRead + message.usage.cacheWrite
-    cacheHit = prompt > 0 ? (message.usage.cacheRead / prompt) * 100 : cacheHit
-    if (!inRun) runs.push(0)
-    inRun = true
-    runs[runs.length - 1]! += message.usage.totalTokens
+// Incremental tracker for linear appends on the active session; falls back to a full scan
+// on session switches, tree navigation, or compaction.
+export class SessionStatsTracker {
+  private sessionId: string | undefined
+  private leafId: string | null | undefined
+  private entriesLen = 0
+  private firstEntry: SessionEntry | undefined
+  private lastEntry: SessionEntry | undefined
+  private branchLen = 0
+  private firstBranch: SessionEntry | undefined
+  private lastBranch: SessionEntry | undefined
+  private cost = 0
+  private branch = createBranchAccumulator()
+  private snapshot: SessionStats = { cost: 0, runs: [] }
+  private rev = 0
+
+  reset(): void {
+    this.sessionId = undefined
+    this.leafId = undefined
+    this.entriesLen = 0
+    this.firstEntry = undefined
+    this.lastEntry = undefined
+    this.branchLen = 0
+    this.firstBranch = undefined
+    this.lastBranch = undefined
+    this.cost = 0
+    this.branch = createBranchAccumulator()
+    this.snapshot = { cost: 0, runs: [] }
+    this.rev += 1
   }
-  return {
-    cost,
-    ...(cacheHit === undefined ? {} : { cacheHit }),
-    runs: runs.filter(tokens => tokens > 0).slice(-SPARK_RUNS),
-    ...(lastRequestAt === undefined || Number.isNaN(lastRequestAt) ? {} : { lastRequestAt }),
+
+  update(
+    sessionId: string,
+    leafId: string | null,
+    entries: readonly SessionEntry[],
+    branch: readonly SessionEntry[],
+  ): { readonly stats: SessionStats; readonly version: number } {
+    const sameSession = this.sessionId === sessionId
+    const entriesPrefixOk =
+      entries.length >= this.entriesLen &&
+      (this.entriesLen === 0 || (sameEntry(entries[0], this.firstEntry) && sameEntry(entries[this.entriesLen - 1], this.lastEntry)))
+    const branchPrefixOk =
+      branch.length >= this.branchLen &&
+      (this.branchLen === 0 || (sameEntry(branch[0], this.firstBranch) && sameEntry(branch[this.branchLen - 1], this.lastBranch)))
+
+    if (
+      sameSession &&
+      this.leafId === leafId &&
+      entries.length === this.entriesLen &&
+      branch.length === this.branchLen &&
+      entriesPrefixOk &&
+      branchPrefixOk
+    ) {
+      return { stats: this.snapshot, version: this.rev }
+    }
+
+    if (sameSession && entriesPrefixOk && branchPrefixOk) {
+      for (let i = this.entriesLen; i < entries.length; i += 1) this.cost += entryCost(entries[i]!)
+      for (let i = this.branchLen; i < branch.length; i += 1) foldBranchEntry(this.branch, branch[i]!)
+    } else {
+      this.cost = 0
+      this.branch = createBranchAccumulator()
+      for (const entry of entries) this.cost += entryCost(entry)
+      for (const entry of branch) foldBranchEntry(this.branch, entry)
+    }
+
+    this.sessionId = sessionId
+    this.leafId = leafId
+    this.entriesLen = entries.length
+    this.firstEntry = entries[0]
+    this.lastEntry = entries[entries.length - 1]
+    this.branchLen = branch.length
+    this.firstBranch = branch[0]
+    this.lastBranch = branch[branch.length - 1]
+    this.snapshot = buildSnapshot(this.cost, this.branch)
+    this.rev += 1
+    return { stats: this.snapshot, version: this.rev }
   }
 }
 

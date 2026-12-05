@@ -5,19 +5,16 @@
 // read is the cause of its error, as in the work rows.
 import type { Theme, ToolRenderers } from '@earendil-works/pi-coding-agent'
 import { type Component, getCapabilities, hyperlink, Text, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui'
+import { EXPAND, type Fields, isObject, number, text as rawText } from './fields.ts'
 import { hinted, oneLine, plain, tokens, toolBackdrop } from './header.ts'
 import { ErrorRow } from './rows.ts'
 
-type Fields = Record<string, unknown>
-const isObject = (value: unknown): value is Fields =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
 // Page facts are untrusted and drawn on one row each.
-const text = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? oneLine(value) : undefined)
-const number = (value: unknown): number | undefined =>
-  typeof value === 'number' && Number.isFinite(value) ? value : undefined
+const text = (value: unknown): string | undefined => {
+  const valueText = rawText(value)
+  return valueText === undefined ? undefined : oneLine(valueText)
+}
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.flatMap(item => text(item) ?? []) : [])
-
-const EXPAND = 'app.tools.expand'
 
 // Shared by a read's call and result renders: a continuation names no page, so its call row
 // shows the one its result reports.
@@ -29,9 +26,9 @@ const hostOf = (url: string): string | undefined => (URL.canParse(url) ? new URL
 
 // An address without its `https://`, opened by the terminal where it supports links. Only a
 // parsed http(s) address becomes a link target, so page text cannot write its own sequence.
-function address(theme: Theme, url: string): string {
+function address(theme: Theme, url: string, linked = getCapabilities().hyperlinks): string {
   const label = theme.fg('accent', url.replace(/^https:\/\//, ''))
-  if (!getCapabilities().hyperlinks || !URL.canParse(url)) return label
+  if (!linked || !URL.canParse(url)) return label
   const target = new URL(url)
   return target.protocol === 'https:' || target.protocol === 'http:' ? hyperlink(label, target.href) : label
 }
@@ -43,6 +40,10 @@ const resumeText = (continuation: string): string => {
 }
 
 class CallRow implements Component {
+  private cache:
+    | { readonly width: number; readonly source: string | undefined; readonly linked: boolean; readonly lines: string[] }
+    | undefined
+
   constructor(
     private readonly theme: Theme,
     private readonly url: string | undefined,
@@ -53,18 +54,24 @@ class CallRow implements Component {
   ) {}
 
   render(width: number): string[] {
+    const source = this.url ?? this.state.source
+    const linked = getCapabilities().hyperlinks
+    if (this.cache?.width === width && this.cache.source === source && this.cache.linked === linked) return this.cache.lines
     const { theme } = this
-    const page = this.url ?? this.state.source
     const parts = [
-      ...(page === undefined ? [] : [address(theme, page)]),
+      ...(source === undefined ? [] : [address(theme, source, linked)]),
       ...(this.resume === undefined ? [] : [theme.fg('dim', this.resume)]),
     ]
     const line = `${theme.fg('toolTitle', theme.bold('read url'))}  ${parts.join(theme.fg('dim', ' · '))}`
     const rows = this.expanded ? wrapTextWithAnsi(line, Math.max(1, width)) : [truncateToWidth(line, width, '…')]
-    return rows.map(this.backdrop)
+    const lines = rows.map(this.backdrop)
+    this.cache = { width, source, linked, lines }
+    return lines
   }
 
-  invalidate(): void {}
+  invalidate(): void {
+    this.cache = undefined
+  }
 }
 
 // Below this room a title would be a few letters, so the facts stand alone.
@@ -74,21 +81,33 @@ const GAP = '  '
 // One collapsed row with its hint at the right edge. The facts are kept whole and the title
 // takes the room left before them; a row too narrow for both is cut before the hint.
 class FactsRow implements Component {
+  private readonly hintWidth: number
+  private readonly factsWidth: number
+  private cache: { readonly width: number; readonly lines: string[] } | undefined
+
   constructor(
     private readonly theme: Theme,
     private readonly title: string | undefined,
     private readonly facts: string,
     private readonly hint: string,
     private readonly backdrop: (line: string) => string,
-  ) {}
-
-  render(width: number): string[] {
-    const room = width - visibleWidth(this.hint) - 3 - visibleWidth(this.facts) - GAP.length
-    const title = this.title === undefined || room < TITLE_MIN ? '' : this.theme.fg('muted', truncateToWidth(this.title, room, '…')) + GAP
-    return [this.backdrop(truncateToWidth(hinted(title + this.facts, this.hint, width), width, '…'))]
+  ) {
+    this.hintWidth = visibleWidth(hint)
+    this.factsWidth = visibleWidth(facts)
   }
 
-  invalidate(): void {}
+  render(width: number): string[] {
+    if (this.cache?.width === width) return this.cache.lines
+    const room = width - this.hintWidth - 3 - this.factsWidth - GAP.length
+    const title = this.title === undefined || room < TITLE_MIN ? '' : this.theme.fg('muted', truncateToWidth(this.title, room, '…')) + GAP
+    const lines = [this.backdrop(truncateToWidth(hinted(title + this.facts, this.hint, width), width, '…'))]
+    this.cache = { width, lines }
+    return lines
+  }
+
+  invalidate(): void {
+    this.cache = undefined
+  }
 }
 
 function range(details: Fields): string | undefined {

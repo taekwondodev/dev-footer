@@ -1,5 +1,6 @@
 // The `dev/work-view` payload dev publishes (dev's docs/work.md, "Live view"). Each event is
 // the complete view of one session; anything that does not have this shape is ignored.
+import { finite, isObject, STATUSES } from './fields.ts'
 import { oneLine, plainDeep, type Status } from './header.ts'
 
 export const WORK_VIEW_EVENT = 'dev/work-view'
@@ -41,13 +42,7 @@ export interface WorkView {
   readonly blocks: { readonly agentsBlocked: boolean; readonly reactivationSuspended: boolean }
 }
 
-const STATUSES = new Set(['running', 'waiting', 'completed', 'failed', 'cancelled', 'unknown'])
-
-type Fields = Record<string, unknown>
-const isObject = (value: unknown): value is Fields =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
 const optional = (value: unknown, type: string): boolean => value === undefined || typeof value === type
-const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 
 const isActivity = (value: unknown): value is Activity => {
   if (!isObject(value)) return false

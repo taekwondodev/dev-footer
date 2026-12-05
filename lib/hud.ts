@@ -4,7 +4,7 @@
 // color marks state.
 import type { Theme, ThemeColor } from '@earendil-works/pi-coding-agent'
 import { hyperlink, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui'
-import { oneLine, plainDeep } from './header.ts'
+import { contextColor, oneLine } from './header.ts'
 import type { Diff, PullRequest, PullRequestState } from './repo.ts'
 
 // Ghostty maps these glyphs to JetBrainsMono Nerd Font (not Mono). Each icon takes one
@@ -27,7 +27,7 @@ const BAR = { full: '━', empty: '─' } as const
 const NARROW = 100
 // Pine in rose-pine-moon: the calm hue of icons and of the context gauge at rest.
 const CALM: ThemeColor = 'syntaxType'
-const CACHE_EXPIRING_MS = 60_000
+export const CACHE_EXPIRING_MS = 60_000
 const PULL_REQUEST_COLOR: Record<PullRequestState, ThemeColor> = {
   open: 'warning',
   draft: 'muted',
@@ -96,8 +96,7 @@ function spread(left: string, right: string, width: number): string {
   return left + ' '.repeat(Math.max(2, width - visibleWidth(left) - visibleWidth(right))) + right
 }
 
-export const contextTone = (percent: number): ThemeColor | undefined =>
-  percent >= 85 ? 'error' : percent >= 60 ? 'warning' : undefined
+export const contextTone = contextColor
 
 export function contextBar(theme: Theme, percent: number, cells: number): string {
   const filled = Math.round((Math.min(100, Math.max(0, percent)) / 100) * cells)
@@ -166,14 +165,50 @@ function telemetryRight(theme: Theme, telemetry: Telemetry, detail: Detail): str
 
 // Folder, branch, session and links come from the checkout, git and gh: drawn on one row,
 // with no control character that could drive the terminal.
-export function hudRows(theme: Theme, untrusted: Place, telemetry: Telemetry, width: number, linked: boolean): string[] {
-  const place = plainDeep(untrusted, oneLine) as Place
+export function sanitizePlace(place: Place): Place {
+  return {
+    folder: oneLine(place.folder),
+    ...(place.repoUrl === undefined ? {} : { repoUrl: oneLine(place.repoUrl) }),
+    ...(place.branch === undefined ? {} : { branch: oneLine(place.branch) }),
+    ...(place.pullRequest === undefined
+      ? {}
+      : {
+          pullRequest: {
+            number: place.pullRequest.number,
+            url: oneLine(place.pullRequest.url),
+            state: place.pullRequest.state,
+          },
+        }),
+    ...(place.diff === undefined ? {} : { diff: place.diff }),
+    worktrees: place.worktrees,
+    ...(place.session === undefined ? {} : { session: oneLine(place.session) }),
+    ...(place.model === undefined ? {} : { model: oneLine(place.model) }),
+    ...(place.thinking === undefined ? {} : { thinking: oneLine(place.thinking) }),
+  }
+}
+
+export function hudRows(
+  theme: Theme,
+  untrusted: Place,
+  telemetry: Telemetry,
+  width: number,
+  linked: boolean,
+  sanitized = false,
+): string[] {
+  const place = sanitized ? untrusted : sanitizePlace(untrusted)
   const levels = width < NARROW ? DETAILS.slice(1) : DETAILS
-  const build = (detail: Detail) => [
-    spread(placeLeft(theme, place, detail, linked), placeRight(theme, place, detail), width),
-    spread(secondaryLeft(theme, place, detail), telemetryRight(theme, telemetry, detail), width),
+  let lastBuilt: string[] | undefined
+  for (const detail of levels) {
+    const rows = [
+      spread(placeLeft(theme, place, detail, linked), placeRight(theme, place, detail), width),
+      spread(secondaryLeft(theme, place, detail), telemetryRight(theme, telemetry, detail), width),
+    ]
+    if (rows.every(row => visibleWidth(row) <= width)) return ['', ...rows]
+    lastBuilt = rows
+  }
+  const fallback = lastBuilt ?? [
+    spread(placeLeft(theme, place, COMPACT, linked), placeRight(theme, place, COMPACT), width),
+    spread(secondaryLeft(theme, place, COMPACT), telemetryRight(theme, telemetry, COMPACT), width),
   ]
-  const fitting = levels.map(build).find(rows => rows.every(row => visibleWidth(row) <= width))
-  const rows = fitting ?? build(levels.at(-1) ?? COMPACT).map(row => truncateToWidth(row, width, '…'))
-  return ['', ...rows]
+  return ['', ...fallback.map(row => truncateToWidth(row, width, '…'))]
 }

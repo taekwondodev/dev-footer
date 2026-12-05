@@ -5,6 +5,7 @@
 // command outcomes, quiet commands, `/work` answers and recovered runs are one compact row each.
 import type { MessageRenderer, Theme, ToolRenderers } from '@earendil-works/pi-coding-agent'
 import { Box, type Component, Spacer, Text, truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui'
+import { EXPAND, type Fields, type Hints, isObject, number, statusOf, text } from './fields.ts'
 import {
   cause,
   childHeader,
@@ -27,21 +28,7 @@ import {
 } from './header.ts'
 import { cachedSession, sessionRead } from './session.ts'
 
-type Fields = Record<string, unknown>
-const isObject = (value: unknown): value is Fields =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-const text = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined)
-const number = (value: unknown): number | undefined =>
-  typeof value === 'number' && Number.isFinite(value) ? value : undefined
-const STATUSES = new Set(['running', 'waiting', 'completed', 'failed', 'cancelled', 'unknown'])
-const statusOf = (value: unknown): Status => (typeof value === 'string' && STATUSES.has(value) ? (value as Status) : 'unknown')
-
 const ANSWER_LINES = 22
-const EXPAND = 'app.tools.expand'
-
-interface Hints {
-  readonly keyText: (binding: typeof EXPAND) => string
-}
 
 // What earlier rows taught about a run, so later rows can name it by id.
 interface Known {
@@ -98,38 +85,62 @@ interface LaunchState {
 }
 
 class LaunchRow implements Component {
+  private cache: { readonly width: number; readonly launch: string | undefined; readonly lines: string[] } | undefined
+
   constructor(
     private readonly header: string,
     private readonly state: LaunchState,
   ) {}
 
   render(width: number): string[] {
-    const line = this.state.launch === undefined ? this.header : `${this.header}   ${this.state.launch}`
-    return [truncateToWidth(line, width, '…')]
+    const { launch } = this.state
+    if (this.cache?.width === width && this.cache.launch === launch) return this.cache.lines
+    const line = launch === undefined ? this.header : `${this.header}   ${launch}`
+    const lines = [truncateToWidth(line, width, '…')]
+    this.cache = { width, launch, lines }
+    return lines
   }
 
-  invalidate(): void {}
+  invalidate(): void {
+    this.cache = undefined
+  }
 }
 
 // A refused call: its cause after the failure glyph, the whole message on ctrl+o.
 export class ErrorRow implements Component {
+  private readonly short: string
+  private readonly hasDetails: boolean
+  private cache: { readonly width: number; readonly lines: string[] } | undefined
+
   constructor(
     private readonly message: string,
     private readonly expanded: boolean,
     private readonly theme: Theme,
     private readonly hints: Hints,
-  ) {}
-
-  render(width: number): string[] {
-    const mark = `${this.theme.fg('error', '✗')} `
-    const short = cause(this.message)
-    if (this.expanded)
-      return wrapTextWithAnsi(this.message.trim(), Math.max(1, width - 2)).map((row, index) => (index === 0 ? mark : '  ') + this.theme.fg('text', row))
-    const hint = short === oneLine(this.message).trim() ? '' : this.theme.fg('dim', `${this.hints.keyText(EXPAND)} per i dettagli`)
-    return [truncateToWidth(hinted(mark + this.theme.fg('muted', short), hint, width), width, '…')]
+  ) {
+    this.short = cause(message)
+    this.hasDetails = this.short !== oneLine(message).trim()
   }
 
-  invalidate(): void {}
+  render(width: number): string[] {
+    if (this.cache?.width === width) return this.cache.lines
+    const mark = `${this.theme.fg('error', '✗')} `
+    let lines: string[]
+    if (this.expanded) {
+      lines = wrapTextWithAnsi(this.message.trim(), Math.max(1, width - 2)).map(
+        (row, index) => (index === 0 ? mark : '  ') + this.theme.fg('text', row),
+      )
+    } else {
+      const hint = this.hasDetails ? this.theme.fg('dim', `${this.hints.keyText(EXPAND)} per i dettagli`) : ''
+      lines = [truncateToWidth(hinted(mark + this.theme.fg('muted', this.short), hint, width), width, '…')]
+    }
+    this.cache = { width, lines }
+    return lines
+  }
+
+  invalidate(): void {
+    this.cache = undefined
+  }
 }
 
 function renderCall(args: unknown, theme: Theme, state: LaunchState): Component {
@@ -526,6 +537,8 @@ export const quietRenderer: MessageRenderer = (message, options, theme) => {
 
 // A titled panel row: the header with its hint at the right edge, then the lines under it.
 class PanelRow implements Component {
+  private cache: { readonly width: number; readonly lines: string[] } | undefined
+
   constructor(
     private readonly header: string,
     private readonly hint: string,
@@ -534,12 +547,17 @@ class PanelRow implements Component {
   ) {}
 
   render(width: number): string[] {
+    if (this.cache?.width === width) return this.cache.lines
     const box = new Box(1, 1, panel(this.theme))
     box.addChild(new Text([hinted(this.header, this.hint, Math.max(1, width - 2)), ...this.lines].join('\n'), 0, 0))
-    return box.render(width)
+    const lines = box.render(width)
+    this.cache = { width, lines }
+    return lines
   }
 
-  invalidate(): void {}
+  invalidate(): void {
+    this.cache = undefined
+  }
 }
 
 // `/work` answers carry the tool's result; the action is read back from its kind, so the row is

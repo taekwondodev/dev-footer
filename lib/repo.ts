@@ -39,6 +39,27 @@ interface Checkout {
   readonly common: string
 }
 
+interface RepoMeta extends Checkout {
+  readonly url?: string
+  readonly defaultBranch?: string
+}
+
+const META_CACHE_LIMIT = 32
+const metaCache = new Map<string, RepoMeta | null>()
+let metaEpoch = 0
+
+export function invalidateRepoMeta(cwd?: string): void {
+  metaEpoch += 1
+  if (cwd === undefined) metaCache.clear()
+  else metaCache.delete(resolve(cwd))
+}
+
+function cacheMeta(key: string, value: RepoMeta | null): void {
+  metaCache.delete(key)
+  metaCache.set(key, value)
+  while (metaCache.size > META_CACHE_LIMIT) metaCache.delete(metaCache.keys().next().value!)
+}
+
 async function checkout(cwd: string): Promise<Checkout | undefined> {
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
     const dotGit = join(dir, '.git')
@@ -134,20 +155,37 @@ async function readDiff(root: string): Promise<Diff | undefined> {
   }
 }
 
-export async function readRepoFacts(cwd: string): Promise<RepoFacts> {
+async function readRepoMeta(cwd: string): Promise<RepoMeta | null> {
+  const key = resolve(cwd)
+  if (metaCache.has(key)) return metaCache.get(key)!
+  const epoch = metaEpoch
   const found = await checkout(cwd).catch(() => undefined)
-  if (found === undefined) return NO_REPO
-  const { root, common } = found
-  const [config, worktrees, branch, diff] = await Promise.all([
-    readFile(join(common, 'config'), 'utf8').catch(() => ''),
-    linkedWorktrees(common),
-    defaultBranch(common),
-    readDiff(root),
+  if (found === undefined) {
+    if (epoch === metaEpoch) cacheMeta(key, null)
+    return null
+  }
+  const [config, branch] = await Promise.all([
+    readFile(join(found.common, 'config'), 'utf8').catch(() => ''),
+    defaultBranch(found.common),
   ])
   const url = githubUrl(config)
-  return {
+  const meta: RepoMeta = {
+    root: found.root,
+    common: found.common,
     ...(url === undefined ? {} : { url }),
     ...(branch === undefined ? {} : { defaultBranch: branch }),
+  }
+  if (epoch === metaEpoch) cacheMeta(key, meta)
+  return meta
+}
+
+export async function readRepoFacts(cwd: string): Promise<RepoFacts> {
+  const meta = await readRepoMeta(cwd)
+  if (meta === null) return NO_REPO
+  const [worktrees, diff] = await Promise.all([linkedWorktrees(meta.common), readDiff(meta.root)])
+  return {
+    ...(meta.url === undefined ? {} : { url: meta.url }),
+    ...(meta.defaultBranch === undefined ? {} : { defaultBranch: meta.defaultBranch }),
     worktrees,
     ...(diff === undefined ? {} : { diff }),
   }
