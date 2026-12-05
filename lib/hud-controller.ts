@@ -10,7 +10,7 @@ import { cacheRemaining, type SessionStats, SessionStatsTracker } from './stats.
 
 const PULL_REQUEST_TTL_MS = 60_000
 const REPO_COALESCE_MS = 2_000
-const MUTATING_TOOLS: ReadonlySet<string> = new Set(['write', 'edit', 'bash', 'powershell', 'codemode', 'work'])
+const MUTATING_TOOLS: ReadonlySet<string> = new Set(['write', 'edit', 'bash', 'powershell', 'codemode', 'work', 'workspace'])
 
 const sameFacts = (a: RepoFacts, b: RepoFacts): boolean =>
   a.url === b.url &&

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
-import { access, open, readdir, readFile, stat } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { access, constants, open, readdir, readFile, stat } from 'node:fs/promises'
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -109,11 +109,67 @@ async function defaultBranch(common: string): Promise<string | undefined> {
   return /^ref: refs\/remotes\/origin\/(.+)$/m.exec(head)?.[1]?.trim()
 }
 
-// --no-optional-locks keeps git from refreshing the index, so the footer writes nothing.
-const git = (root: string, ...args: string[]): Promise<string> =>
-  run('git', ['--no-optional-locks', ...args], { cwd: root, timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 }).then(
-    result => result.stdout,
+const PATH_GIT = 'git'
+const XCRUN_GIT = '/usr/bin/git'
+const XCRUN_FINDER = '/usr/bin/xcrun'
+
+const isExecutableFile = (path: string): Promise<boolean> =>
+  access(path, constants.X_OK).then(
+    () => stat(path).then(info => info.isFile(), () => false),
+    () => false,
   )
+
+async function selectedInPath(name: string, pathValue: string): Promise<string | undefined> {
+  for (const dir of pathValue.split(delimiter)) {
+    if (!isAbsolute(dir)) return undefined
+    const candidate = join(dir, name)
+    if (await isExecutableFile(candidate)) return candidate
+  }
+  return undefined
+}
+
+// On macOS, /usr/bin/git is an xcrun shim that adds startup overhead on every scan;
+// resolve the underlying git binary once when PATH points at that shim.
+export async function resolveGitBinary(
+  pathValue = process.env.PATH ?? '',
+  shim = XCRUN_GIT,
+  finder = XCRUN_FINDER,
+): Promise<string> {
+  const selected = await selectedInPath(PATH_GIT, pathValue)
+  if (selected !== shim) return PATH_GIT
+  try {
+    const { stdout } = await run(finder, ['--find', PATH_GIT], { timeout: TIMEOUT_MS })
+    const found = stdout.trim()
+    if (isAbsolute(found) && found !== shim && (await isExecutableFile(found))) return found
+  } catch {}
+  return PATH_GIT
+}
+
+let gitBinaryPromise: Promise<string> | undefined
+
+const gitBinary = (): Promise<string> => {
+  gitBinaryPromise ??= resolveGitBinary()
+  return gitBinaryPromise
+}
+
+// --no-optional-locks keeps git from refreshing the index, so the footer writes nothing.
+async function git(root: string, ...args: string[]): Promise<string> {
+  const executable = await gitBinary()
+  const options = { cwd: root, timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 }
+  try {
+    return (await run(executable, ['--no-optional-locks', ...args], options)).stdout
+  } catch (error) {
+    if (
+      executable !== PATH_GIT &&
+      (error as NodeJS.ErrnoException)?.code === 'ENOENT' &&
+      !(await isExecutableFile(executable))
+    ) {
+      gitBinaryPromise = Promise.resolve(PATH_GIT)
+      return (await run(PATH_GIT, ['--no-optional-locks', ...args], options)).stdout
+    }
+    throw error
+  }
+}
 
 export function shortstat(text: string): Diff {
   return {

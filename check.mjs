@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { mock } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -619,6 +619,18 @@ console.log("ok - subagent list render caching and ticker coalescing");
     hud.onAgentEnd(ctx);
     await Promise.resolve();
     assert.deepEqual(repoCalls, ["/repo/new", "/repo/new"], "agent_end after coalesce window refreshes once");
+
+    // workspace tool turn refreshes repo facts immediately on turn_end
+    repoCalls = [];
+    assert.equal(hudControllerMod.turnMutated({ toolResults: [{ toolName: "workspace" }] }), true, "workspace toolResult counts as mutating");
+    assert.equal(
+      hudControllerMod.turnMutated({ message: { role: "assistant", content: [{ type: "toolCall", name: "workspace" }] } }),
+      true,
+      "workspace assistant toolCall counts as mutating",
+    );
+    hud.onTurnEnd({ toolResults: [{ toolName: "workspace" }] }, ctx);
+    await Promise.resolve();
+    assert.deepEqual(repoCalls, ["/repo/new"], "workspace turn_end triggers immediate repo scan");
   } finally {
     hud.shutdown();
     footerComp?.dispose();
@@ -650,6 +662,51 @@ console.log("ok - HUD caching, stale-cwd race guard, and repo refresh coalescing
     repoMod.invalidateRepoMeta(fixture);
     const refreshed = await repoMod.readRepoFacts(fixture);
     assert.equal(refreshed.url, "https://github.com/taekwondodev/renamed", "invalidateRepoMeta forces static metadata reload");
+
+    // Direct git binary resolution: resolves shim via finder, respects earlier PATH binary, falls back on finder failure
+    const shimDir = mkdtempSync(join(tmpdir(), "dev-footer-shim-"));
+    const customDir = mkdtempSync(join(tmpdir(), "dev-footer-custom-"));
+    try {
+      const fakeShim = join(shimDir, "git");
+      const fakeRealGit = join(shimDir, "real-git");
+      const fakeFinder = join(shimDir, "xcrun");
+      const failingFinder = join(shimDir, "xcrun-fail");
+      const customGit = join(customDir, "git");
+      writeFileSync(fakeShim, "#!/bin/sh\nexit 0\n");
+      writeFileSync(fakeRealGit, "#!/bin/sh\nexit 0\n");
+      writeFileSync(fakeFinder, `#!/bin/sh\necho "${fakeRealGit}"\n`);
+      writeFileSync(failingFinder, "#!/bin/sh\nexit 1\n");
+      writeFileSync(customGit, "#!/bin/sh\nexit 0\n");
+      for (const bin of [fakeShim, fakeRealGit, fakeFinder, failingFinder, customGit]) chmodSync(bin, 0o755);
+
+      assert.equal(
+        await repoMod.resolveGitBinary(shimDir, fakeShim, fakeFinder),
+        fakeRealGit,
+        "resolveGitBinary resolves underlying binary when PATH hits the xcrun shim",
+      );
+      assert.equal(
+        await repoMod.resolveGitBinary(`${customDir}${delimiter}${shimDir}`, fakeShim, fakeFinder),
+        "git",
+        "resolveGitBinary preserves PATH when a non-shim git appears earlier",
+      );
+      assert.equal(
+        await repoMod.resolveGitBinary(`.${delimiter}${shimDir}`, fakeShim, fakeFinder),
+        "git",
+        "resolveGitBinary falls back to 'git' when PATH contains a relative entry",
+      );
+      assert.equal(
+        await repoMod.resolveGitBinary(shimDir, fakeShim, failingFinder),
+        "git",
+        "resolveGitBinary falls back to 'git' when xcrun fails",
+      );
+      if (process.platform === "darwin" && existsSync("/usr/bin/xcrun")) {
+        const direct = await repoMod.resolveGitBinary("/usr/bin");
+        assert.ok(direct !== "/usr/bin/git" && direct.endsWith("/git"), `macOS /usr/bin/git resolves to direct binary (got ${direct})`);
+      }
+    } finally {
+      rmSync(shimDir, { recursive: true, force: true });
+      rmSync(customDir, { recursive: true, force: true });
+    }
   } finally {
     repoMod.invalidateRepoMeta(fixture);
     rmSync(fixture, { recursive: true, force: true });
