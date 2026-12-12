@@ -1,21 +1,13 @@
 // Subagent list lifecycle: listens to `dev/work-view`, pre-orders children on update,
-// caches rendered rows, and coalesces updates with the 100 ms spinner ticker while active.
-import type { ExtensionAPI, ExtensionContext, Theme } from '@earendil-works/pi-coding-agent'
+// caches compiled row templates across 10 Hz spinner frames, and coalesces updates with
+// the 100 ms spinner ticker while active.
+import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import type { TUI } from '@earendil-works/pi-tui'
 import { SPINNER, SPINNER_INTERVAL_MS } from './header.ts'
-import { animates, listRows, ordered, type OrderedRow } from './list.ts'
+import { animates, createListRenderer, ordered, type OrderedRow } from './list.ts'
 import { asWorkView, WORK_VIEW_EVENT, type WorkView } from './view.ts'
 
 export const LIST_WIDGET = 'dev-footer/subagents'
-
-interface ListRenderCache {
-  readonly view: WorkView | undefined
-  readonly width: number
-  readonly theme: Theme
-  readonly frame: number
-  readonly second: number
-  readonly lines: string[]
-}
 
 export interface ListController {
   start(ctx: ExtensionContext): void
@@ -63,35 +55,23 @@ export function createListController(pi: ExtensionAPI): ListController {
     ctx.ui.setWidget(
       LIST_WIDGET,
       (tui: TUI, theme) => {
-        let cache: ListRenderCache | undefined
+        const renderer = createListRenderer()
         requestListRender = () => tui.requestRender()
         syncTicker()
         return {
           invalidate() {
-            cache = undefined
+            renderer.invalidate()
           },
           dispose() {
             stopTicker()
             requestListRender = undefined
-            cache = undefined
+            renderer.invalidate()
           },
           render(width: number): string[] {
             const now = Date.now()
             const frame = animating ? Math.floor(now / SPINNER_INTERVAL_MS) % SPINNER.length : -1
             const second = animating ? Math.floor(now / 1000) : -1
-            if (
-              cache !== undefined &&
-              cache.view === view &&
-              cache.width === width &&
-              cache.theme === theme &&
-              cache.frame === frame &&
-              cache.second === second
-            ) {
-              return cache.lines
-            }
-            const lines = listRows(theme, view, width, now, frame === -1 ? 0 : frame, orderedRows)
-            cache = { view, width, theme, frame, second, lines }
-            return lines
+            return renderer.render(theme, view, width, now, frame, second, orderedRows)
           },
         }
       },

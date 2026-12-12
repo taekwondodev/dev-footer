@@ -4,7 +4,7 @@
 // shows the whole address, a redirect's source, every limitation and the text read. A failed
 // read is the cause of its error, as in the work rows.
 import type { Theme, ToolRenderers } from '@earendil-works/pi-coding-agent'
-import { type Component, getCapabilities, hyperlink, Text, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui'
+import { type Component, hyperlink, Text, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui'
 import { EXPAND, type Fields, isObject, number, text as rawText } from './fields.ts'
 import { hinted, oneLine, plain, tokens, toolBackdrop } from './header.ts'
 import { ErrorRow } from './rows.ts'
@@ -24,11 +24,11 @@ interface ReadState {
 
 const hostOf = (url: string): string | undefined => (URL.canParse(url) ? new URL(url).host : undefined)
 
-// An address without its `https://`, opened by the terminal where it supports links. Only a
+// An address without its `https://`, linked via OSC 8 (Rex always supports hyperlinks). Only a
 // parsed http(s) address becomes a link target, so page text cannot write its own sequence.
-function address(theme: Theme, url: string, linked = getCapabilities().hyperlinks): string {
+function address(theme: Theme, url: string): string {
   const label = theme.fg('accent', url.replace(/^https:\/\//, ''))
-  if (!linked || !URL.canParse(url)) return label
+  if (!URL.canParse(url)) return label
   const target = new URL(url)
   return target.protocol === 'https:' || target.protocol === 'http:' ? hyperlink(label, target.href) : label
 }
@@ -40,9 +40,7 @@ const resumeText = (continuation: string): string => {
 }
 
 class CallRow implements Component {
-  private cache:
-    | { readonly width: number; readonly source: string | undefined; readonly linked: boolean; readonly lines: string[] }
-    | undefined
+  private cache: { readonly width: number; readonly source: string | undefined; readonly lines: string[] } | undefined
 
   constructor(
     private readonly theme: Theme,
@@ -55,17 +53,16 @@ class CallRow implements Component {
 
   render(width: number): string[] {
     const source = this.url ?? this.state.source
-    const linked = getCapabilities().hyperlinks
-    if (this.cache?.width === width && this.cache.source === source && this.cache.linked === linked) return this.cache.lines
+    if (this.cache?.width === width && this.cache.source === source) return this.cache.lines
     const { theme } = this
     const parts = [
-      ...(source === undefined ? [] : [address(theme, source, linked)]),
+      ...(source === undefined ? [] : [address(theme, source)]),
       ...(this.resume === undefined ? [] : [theme.fg('dim', this.resume)]),
     ]
     const line = `${theme.fg('toolTitle', theme.bold('read url'))}  ${parts.join(theme.fg('dim', ' · '))}`
     const rows = this.expanded ? wrapTextWithAnsi(line, Math.max(1, width)) : [truncateToWidth(line, width, '…')]
     const lines = rows.map(this.backdrop)
-    this.cache = { width, source, linked, lines }
+    this.cache = { width, source, lines }
     return lines
   }
 

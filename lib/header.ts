@@ -17,10 +17,40 @@ export interface Role {
 // Child, command and session text is untrusted: its control characters, which could drive
 // the terminal (OSC 52 clipboard writes, titles, cursor moves), become spaces. Newlines and
 // tabs stay. Renderers apply it where payloads enter, so drawing code sees clean text.
-export const plain = (value: string): string => value.replaceAll(/[^\P{Cc}\n\t]+/gu, ' ')
+// Unicode General_Category Cc is exactly U+0000..U+001F and U+007F..U+009F.
+const PLAIN_CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f]+/g
+const ONELINE_CONTROL = /[\x00-\x1f\x7f-\x9f]+/g
+
+export const plain = (value: string): string => {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0a) || (code >= 0x7f && code <= 0x9f)) {
+      return value.replace(PLAIN_CONTROL, ' ')
+    }
+  }
+  return value
+}
 
 // For fields drawn on one row: newlines and tabs become spaces too.
-export const oneLine = (value: string): string => value.replaceAll(/\p{Cc}+/gu, ' ')
+export const oneLine = (value: string): string => {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+      return value.replace(ONELINE_CONTROL, ' ')
+    }
+  }
+  return value
+}
+
+// Fast display width for unstyled single-line text: pure printable ASCII avoids pi-tui's
+// escape/grapheme scan; anything non-ASCII delegates to visibleWidth().
+export const plainWidth = (value: string): number => {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || code > 0x7e) return visibleWidth(value)
+  }
+  return value.length
+}
 
 // An error or a reason reads `<what failed>: <why>[: detail]; <what to do>`. The row it
 // belongs to already names what failed, so collapsed rows show the why: the text after the
@@ -58,11 +88,49 @@ export function hinted(left: string, hint: string, width: number): string {
   return truncateToWidth(summary + ' '.repeat(Math.max(3, width - visibleWidth(summary) - visibleWidth(hint))) + hint, width, '…')
 }
 
+const setOwn = (target: Record<string, unknown>, key: string, value: unknown): void => {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
+}
+
+// Copy-on-write recursive sanitizer: returns the input reference untouched when no nested
+// key or string contains control characters.
 export const plainDeep = (value: unknown, clean: (value: string) => string = plain): unknown => {
   if (typeof value === 'string') return clean(value)
-  if (Array.isArray(value)) return value.map(item => plainDeep(item, clean))
+  if (Array.isArray(value)) {
+    let copy: unknown[] | undefined
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i]
+      const cleaned = plainDeep(item, clean)
+      if (copy !== undefined) {
+        copy[i] = cleaned
+      } else if (cleaned !== item) {
+        copy = value.slice(0, i)
+        copy.push(cleaned)
+      }
+    }
+    return copy ?? value
+  }
   if (typeof value !== 'object' || value === null) return value
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [clean(key), plainDeep(item, clean)]))
+  const record = value as Record<string, unknown>
+  let copy: Record<string, unknown> | undefined
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) continue
+    const item = record[key]
+    const cleanedKey = clean(key)
+    const cleanedItem = plainDeep(item, clean)
+    if (copy !== undefined) {
+      setOwn(copy, cleanedKey, cleanedItem)
+    } else if (cleanedKey !== key || cleanedItem !== item) {
+      copy = {}
+      for (const prev in record) {
+        if (!Object.hasOwn(record, prev)) continue
+        if (prev === key) break
+        setOwn(copy, prev, record[prev])
+      }
+      setOwn(copy, cleanedKey, cleanedItem)
+    }
+  }
+  return copy ?? value
 }
 
 export const title = (role: Role): string =>

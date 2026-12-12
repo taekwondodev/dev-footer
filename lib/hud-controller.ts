@@ -1,16 +1,17 @@
-// HUD footer lifecycle: caches rendered HUD rows by scalar key, updates session stats
-// incrementally, gates and coalesces background repo scans, and ignores stale cwd lookups.
+// HUD footer lifecycle: caches rendered HUD rows via scalar comparisons (zero allocations
+// on cache hit), updates session stats incrementally, gates and coalesces background repo
+// scans, and ignores stale cwd lookups. Specialized for dev on macOS + Rex.
 import { basename } from 'node:path'
 import type { ExtensionAPI, ExtensionContext, Theme } from '@earendil-works/pi-coding-agent'
-import { getCapabilities, type TUI } from '@earendil-works/pi-tui'
+import type { TUI } from '@earendil-works/pi-tui'
 import { isObject } from './fields.ts'
-import { CACHE_EXPIRING_MS, type CacheClock, hudRows, type Place, sanitizePlace } from './hud.ts'
+import { CACHE_EXPIRING_MS, type CacheClock, createHudRenderer, type Place, sanitizePlace } from './hud.ts'
 import { invalidateRepoMeta, type PullRequest, readPullRequest, readRepoFacts, type RepoFacts } from './repo.ts'
 import { cacheRemaining, type SessionStats, SessionStatsTracker } from './stats.ts'
 
 const PULL_REQUEST_TTL_MS = 60_000
 const REPO_COALESCE_MS = 2_000
-const MUTATING_TOOLS: ReadonlySet<string> = new Set(['write', 'edit', 'bash', 'powershell', 'codemode', 'work', 'workspace'])
+const MUTATING_TOOLS: ReadonlySet<string> = new Set(['write', 'edit', 'bash', 'codemode', 'work', 'workspace'])
 
 const sameFacts = (a: RepoFacts, b: RepoFacts): boolean =>
   a.url === b.url &&
@@ -82,7 +83,10 @@ export function createHudController(pi: ExtensionAPI, deps: HudDeps = DEFAULT_DE
   let requestFooterRender: (() => void) | undefined
 
   const statsTracker = new SessionStatsTracker()
-  let statsKey = ''
+  let statsSessionId: string | undefined
+  let statsLeafId: string | null | undefined
+  let statsProvider: string | undefined
+  let statsModelId: string | undefined
   let stats: SessionStats = { cost: 0, runs: [] }
   let statsVersion = 0
   let contextUsage: ReturnType<ExtensionContext['getContextUsage']>
@@ -171,19 +175,27 @@ export function createHudController(pi: ExtensionAPI, deps: HudDeps = DEFAULT_DE
       })
   }
 
-  const currentStats = (ctx: ExtensionContext): { readonly stats: SessionStats; readonly version: number } => {
+  const syncStats = (ctx: ExtensionContext): void => {
     const { sessionManager } = ctx
     const sessionId = sessionManager.getSessionId()
     const leafId = sessionManager.getLeafId()
-    const key = `${sessionId}\0${leafId}\0${ctx.model?.provider}/${ctx.model?.id}`
-    if (key !== statsKey) {
-      statsKey = key
+    const provider = ctx.model?.provider
+    const modelId = ctx.model?.id
+    if (
+      sessionId !== statsSessionId ||
+      leafId !== statsLeafId ||
+      provider !== statsProvider ||
+      modelId !== statsModelId
+    ) {
+      statsSessionId = sessionId
+      statsLeafId = leafId
+      statsProvider = provider
+      statsModelId = modelId
       const updated = statsTracker.update(sessionId, leafId, sessionManager.getEntries(), sessionManager.getBranch())
       stats = updated.stats
       statsVersion = updated.version
       contextUsage = ctx.getContextUsage()
     }
-    return { stats, version: statsVersion }
   }
 
   const installFooter = (ctx: ExtensionContext): void => {
@@ -194,9 +206,22 @@ export function createHudController(pi: ExtensionAPI, deps: HudDeps = DEFAULT_DE
     ctx.ui.setFooter((tui: TUI, _theme, footerData) => {
       let tick: NodeJS.Timeout | undefined
       let last: string[] = []
-      let cachedKey: string | undefined
-      let cachedTheme: Theme | undefined
-      let cachedPlaceKey: string | undefined
+      const renderer = createHudRenderer()
+      let valid = false
+      let cWidth = -1
+      let cTheme: Theme | undefined
+      let cCwd: string | undefined
+      let cFolder = ''
+      let cRepo: RepoFacts | undefined
+      let cBranch: string | null = null
+      let cPr: PullRequest | undefined
+      let cSession: string | undefined
+      let cModelId: string | undefined
+      let cThinking: string | undefined
+      let cHasContext = false
+      let cContextPercent: number | null | undefined
+      let cStatsVersion = -1
+      let cClockTag = -2 // -2: uninit, -1: none, 0: cold, >0: seconds (sign encodes expiring)
       let cachedPlace: Place | undefined
 
       requestFooterRender = () => tui.requestRender()
@@ -218,8 +243,8 @@ export function createHudController(pi: ExtensionAPI, deps: HudDeps = DEFAULT_DE
       }
       return {
         invalidate() {
-          cachedKey = undefined
-          cachedTheme = undefined
+          valid = false
+          renderer.invalidate()
         },
         dispose() {
           unsubscribe()
@@ -227,30 +252,28 @@ export function createHudController(pi: ExtensionAPI, deps: HudDeps = DEFAULT_DE
           tick = undefined
           requestFooterRender = undefined
           currentBranch = () => null
-          cachedKey = undefined
-          cachedTheme = undefined
+          valid = false
+          cTheme = undefined
+          renderer.invalidate()
         },
         render(width: number): string[] {
           const currentCtx = active
           if (currentCtx === undefined) return last
           const { theme } = currentCtx.ui
-          const { stats: current, version } = currentStats(currentCtx)
-          const lastRequestAt = Math.max(current.lastRequestAt ?? -Infinity, respondedAt ?? -Infinity)
+          syncStats(currentCtx)
+          const lastRequestAt = Math.max(stats.lastRequestAt ?? -Infinity, respondedAt ?? -Infinity)
           const remaining = cacheRemaining(Number.isFinite(lastRequestAt) ? lastRequestAt : undefined, Date.now())
-          let clock: CacheClock
-          let clockKey: string
+          let clockTag: number
           if (remaining !== undefined && remaining > 0) {
-            clock = { remainingMs: remaining }
             scheduleTick(remaining)
-            clockKey = `${Math.ceil(remaining / 1000)}:${remaining < CACHE_EXPIRING_MS ? 'w' : 's'}`
+            const seconds = Math.ceil(remaining / 1000)
+            clockTag = remaining < CACHE_EXPIRING_MS ? -seconds - 2 : seconds
           } else if (remaining !== undefined) {
-            clock = 'cold'
-            clockKey = 'cold'
+            clockTag = 0
           } else {
-            clockKey = 'none'
+            clockTag = -1
           }
           const cwd = currentCtx.sessionManager.getCwd()
-          const folder = basename(cwd)
           const branch = footerData.getGitBranch()
           const pr =
             pullRequest !== undefined && pullRequest.cwd === cwd && pullRequest.branch === branch
@@ -258,58 +281,84 @@ export function createHudController(pi: ExtensionAPI, deps: HudDeps = DEFAULT_DE
               : undefined
           const session = currentCtx.sessionManager.getSessionName()
           const model = currentCtx.model
+          const modelId = model?.id
           const thinking = model?.reasoning ? pi.getThinkingLevel() : undefined
-          const linked = getCapabilities().hyperlinks
+          const hasContext = contextUsage !== undefined
+          const contextPercent = contextUsage?.percent
 
-          const placeKey = [
-            folder,
-            repo.url ?? '',
-            branch ?? '',
-            pr === undefined ? '' : `${pr.number}:${pr.state}:${pr.url}`,
-            repo.diff === undefined ? '' : `${repo.diff.added}:${repo.diff.removed}`,
-            repo.worktrees,
-            session ?? '',
-            model?.id ?? '',
-            thinking ?? '',
-          ].join('\0')
+          const placeUnchanged =
+            cachedPlace !== undefined &&
+            cwd === cCwd &&
+            repo === cRepo &&
+            branch === cBranch &&
+            pr === cPr &&
+            session === cSession &&
+            modelId === cModelId &&
+            thinking === cThinking
 
-          const contextKey =
-            contextUsage === undefined ? 'u' : contextUsage.percent === null ? 'n' : String(contextUsage.percent)
-          const renderKey = `${width}\0${linked ? 1 : 0}\0${placeKey}\0${contextKey}\0${version}\0${clockKey}`
+          if (
+            valid &&
+            placeUnchanged &&
+            width === cWidth &&
+            theme === cTheme &&
+            hasContext === cHasContext &&
+            contextPercent === cContextPercent &&
+            statsVersion === cStatsVersion &&
+            clockTag === cClockTag
+          ) {
+            return last
+          }
 
-          if (renderKey === cachedKey && theme === cachedTheme) return last
+          const clock: CacheClock =
+            remaining !== undefined && remaining > 0
+              ? { remainingMs: remaining }
+              : remaining !== undefined
+                ? 'cold'
+                : undefined
 
-          if (placeKey !== cachedPlaceKey || cachedPlace === undefined) {
-            cachedPlaceKey = placeKey
+          if (!placeUnchanged) {
+            if (cwd !== cCwd) {
+              cCwd = cwd
+              cFolder = basename(cwd)
+            }
+            cRepo = repo
+            cBranch = branch
+            cPr = pr
+            cSession = session
+            cModelId = modelId
+            cThinking = thinking
             cachedPlace = sanitizePlace({
-              folder,
+              folder: cFolder,
               worktrees: repo.worktrees,
               ...(repo.url === undefined ? {} : { repoUrl: repo.url }),
               ...(branch === null ? {} : { branch }),
               ...(pr === undefined ? {} : { pullRequest: pr }),
               ...(repo.diff === undefined ? {} : { diff: repo.diff }),
               ...(session === undefined ? {} : { session }),
-              ...(model === undefined ? {} : { model: model.id }),
+              ...(modelId === undefined ? {} : { model: modelId }),
               ...(thinking === undefined ? {} : { thinking }),
             })
           }
 
-          last = hudRows(
+          last = renderer.render(
             theme,
-            cachedPlace,
+            cachedPlace!,
             {
               ...(contextUsage === undefined ? {} : { context: { percent: contextUsage.percent } }),
-              cost: current.cost,
-              ...(current.cacheHit === undefined ? {} : { cacheHit: current.cacheHit }),
+              cost: stats.cost,
+              ...(stats.cacheHit === undefined ? {} : { cacheHit: stats.cacheHit }),
               clock,
-              runs: current.runs,
+              runs: stats.runs,
             },
             width,
-            linked,
-            true,
           )
-          cachedKey = renderKey
-          cachedTheme = theme
+          valid = true
+          cWidth = width
+          cTheme = theme
+          cHasContext = hasContext
+          cContextPercent = contextPercent
+          cStatsVersion = statsVersion
+          cClockTag = clockTag
           return last
         },
       }
@@ -321,7 +370,10 @@ export function createHudController(pi: ExtensionAPI, deps: HudDeps = DEFAULT_DE
       const cwd = ctx.sessionManager.getCwd()
       active = ctx
       respondedAt = undefined
-      statsKey = ''
+      statsSessionId = undefined
+      statsLeafId = undefined
+      statsProvider = undefined
+      statsModelId = undefined
       statsTracker.reset()
       contextUsage = undefined
       if (lastSessionCwd !== undefined && lastSessionCwd !== cwd) {

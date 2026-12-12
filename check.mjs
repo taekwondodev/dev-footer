@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { mock } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -29,6 +29,7 @@ const [
   { getThemeByName },
   { loadExtensions },
   devFooterMod,
+  headerMod,
   hudMod,
   hudControllerMod,
   listMod,
@@ -45,6 +46,7 @@ const [
   import(`${piRoot}/dist/modes/interactive/theme/theme.js`),
   import(`${piRoot}/dist/core/extensions/loader.js`),
   jiti.import("./index.ts"),
+  jiti.import("./lib/header.ts"),
   jiti.import("./lib/hud.ts"),
   jiti.import("./lib/hud-controller.ts"),
   jiti.import("./lib/list.ts"),
@@ -483,6 +485,9 @@ console.log("ok - incremental SessionStatsTracker equivalence");
     assert.equal(renderRequests, 1, "idle -> active transition requests immediate render");
     const activeLines = listWidget.render(100);
     assert.match(activeLines[0], /↻ 1/);
+    assert.ok(!activeLines[0].includes("undefined"), "running row after empty startup render uses valid spinner glyph, never 'undefined'");
+    assert.ok(activeLines[0].includes(darkTheme.fg("accent", headerMod.SPINNER[0])), "running row starts with styled spinner glyph");
+    assert.ok(piTui.visibleWidth(activeLines[0]) <= 100, `running row stays within width 100 (got ${piTui.visibleWidth(activeLines[0])})`);
     assert.strictEqual(listWidget.render(100), activeLines, "repeated render in same 100ms frame preserves identity");
 
     // Burst of 10 active updates while ticker is running must NOT trigger 10 extra immediate renders
@@ -661,6 +666,7 @@ console.log("ok - subagent list render caching and ticker coalescing");
 
     // workspace tool turn refreshes repo facts immediately on turn_end
     repoCalls = [];
+    assert.equal(hudControllerMod.turnMutated({ toolResults: [{ toolName: "powershell" }] }), false, "Windows powershell tool is ignored on macOS dev");
     assert.equal(hudControllerMod.turnMutated({ toolResults: [{ toolName: "workspace" }] }), true, "workspace toolResult counts as mutating");
     assert.equal(
       hudControllerMod.turnMutated({ message: { role: "assistant", content: [{ type: "toolCall", name: "workspace" }] } }),
@@ -702,56 +708,233 @@ console.log("ok - HUD caching, stale-cwd race guard, and repo refresh coalescing
     const refreshed = await repoMod.readRepoFacts(fixture);
     assert.equal(refreshed.url, "https://github.com/taekwondodev/renamed", "invalidateRepoMeta forces static metadata reload");
 
-    // Direct git binary resolution: resolves shim via finder, respects earlier PATH binary, falls back on finder failure
-    const shimDir = mkdtempSync(join(tmpdir(), "dev-footer-shim-"));
-    const customDir = mkdtempSync(join(tmpdir(), "dev-footer-custom-"));
-    try {
-      const fakeShim = join(shimDir, "git");
-      const fakeRealGit = join(shimDir, "real-git");
-      const fakeFinder = join(shimDir, "xcrun");
-      const failingFinder = join(shimDir, "xcrun-fail");
-      const customGit = join(customDir, "git");
-      writeFileSync(fakeShim, "#!/bin/sh\nexit 0\n");
-      writeFileSync(fakeRealGit, "#!/bin/sh\nexit 0\n");
-      writeFileSync(fakeFinder, `#!/bin/sh\necho "${fakeRealGit}"\n`);
-      writeFileSync(failingFinder, "#!/bin/sh\nexit 1\n");
-      writeFileSync(customGit, "#!/bin/sh\nexit 0\n");
-      for (const bin of [fakeShim, fakeRealGit, fakeFinder, failingFinder, customGit]) chmodSync(bin, 0o755);
+    // Bounded untracked file counting (> 16 files exercises worker pool)
+    for (let i = 0; i < 20; i += 1) writeFileSync(join(fixture, `u-${i}.txt`), "line1\nline2\n");
+    const many = await repoMod.readRepoFacts(fixture);
+    assert.deepEqual(many.diff, { added: 43, removed: 0 }, "counts lines across >16 untracked files accurately");
 
-      assert.equal(
-        await repoMod.resolveGitBinary(shimDir, fakeShim, fakeFinder),
-        fakeRealGit,
-        "resolveGitBinary resolves underlying binary when PATH hits the xcrun shim",
-      );
-      assert.equal(
-        await repoMod.resolveGitBinary(`${customDir}${delimiter}${shimDir}`, fakeShim, fakeFinder),
-        "git",
-        "resolveGitBinary preserves PATH when a non-shim git appears earlier",
-      );
-      assert.equal(
-        await repoMod.resolveGitBinary(`.${delimiter}${shimDir}`, fakeShim, fakeFinder),
-        "git",
-        "resolveGitBinary falls back to 'git' when PATH contains a relative entry",
-      );
-      assert.equal(
-        await repoMod.resolveGitBinary(shimDir, fakeShim, failingFinder),
-        "git",
-        "resolveGitBinary falls back to 'git' when xcrun fails",
-      );
-      if (process.platform === "darwin" && existsSync("/usr/bin/xcrun")) {
-        const direct = await repoMod.resolveGitBinary("/usr/bin");
-        assert.ok(direct !== "/usr/bin/git" && direct.endsWith("/git"), `macOS /usr/bin/git resolves to direct binary (got ${direct})`);
+    // Direct macOS binary paths and GitHub REST PR mapping
+    assert.ok(
+      repoMod.GIT_BINARY !== "/usr/bin/git" && repoMod.GIT_BINARY.endsWith("/git") && existsSync(repoMod.GIT_BINARY),
+      `GIT_BINARY points directly to Xcode/CLT git (got ${repoMod.GIT_BINARY})`,
+    );
+    assert.equal(repoMod.GH_BINARY, "/opt/homebrew/bin/gh", "GH_BINARY points directly to Homebrew gh");
+    assert.deepEqual(
+      repoMod.restPullRequest({ number: 12, html_url: "https://github.com/taekwondodev/dev-footer/pull/12", state: "open", draft: false, merged_at: null }),
+      { number: 12, url: "https://github.com/taekwondodev/dev-footer/pull/12", state: "open" },
+      "restPullRequest maps open PR",
+    );
+    assert.deepEqual(
+      repoMod.restPullRequest({ number: 13, html_url: "https://github.com/taekwondodev/dev-footer/pull/13", state: "open", draft: true, merged_at: null }),
+      { number: 13, url: "https://github.com/taekwondodev/dev-footer/pull/13", state: "draft" },
+      "restPullRequest maps draft PR",
+    );
+    assert.deepEqual(
+      repoMod.restPullRequest({ number: 14, html_url: "https://github.com/taekwondodev/dev-footer/pull/14", state: "closed", draft: false, merged_at: "2026-12-01T00:00:00Z" }),
+      { number: 14, url: "https://github.com/taekwondodev/dev-footer/pull/14", state: "merged" },
+      "restPullRequest maps merged PR via merged_at",
+    );
+    assert.deepEqual(
+      repoMod.restPullRequest({ number: 15, html_url: "https://github.com/taekwondodev/dev-footer/pull/15", state: "closed", draft: false, merged_at: null }),
+      { number: 15, url: "https://github.com/taekwondodev/dev-footer/pull/15", state: "closed" },
+      "restPullRequest maps closed unmerged PR",
+    );
+    assert.equal(repoMod.restPullRequest(undefined), undefined, "restPullRequest handles empty list");
+    assert.equal(repoMod.restPullRequest({ number: "bad" }), undefined, "restPullRequest rejects malformed entry");
+
+    // readPullRequest: REST + ETag 304 reuse, 401 token refresh, and fork fallback
+    {
+      const prRepo = mkdtempSync(join(tmpdir(), "dev-footer-pr-"));
+      const forkRepo = mkdtempSync(join(tmpdir(), "dev-footer-fork-"));
+      try {
+        const g = (dir, ...args) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
+        g(prRepo, "init");
+        g(prRepo, "remote", "add", "origin", "git@github.com:taekwondodev/dev-footer.git");
+        g(forkRepo, "init");
+        g(forkRepo, "remote", "add", "origin", "git@github.com:taekwondodev/some-fork.git");
+        g(forkRepo, "remote", "add", "upstream", "https://github.com/org/some-fork.git");
+
+        const seenHeaders = [];
+        let call = 0;
+        let tokenVersion = 1;
+        let invalidations = 0;
+        let ghCalls = 0;
+        const fetchMock = mock.method(globalThis, "fetch", async (_url, init) => {
+          seenHeaders.push(init.headers);
+          call += 1;
+          if (call === 1) {
+            return new Response(
+              JSON.stringify([{ number: 42, html_url: "https://github.com/taekwondodev/dev-footer/pull/42", state: "open", draft: false, merged_at: null }]),
+              { status: 200, headers: { etag: 'W/"pr-42"' } },
+            );
+          }
+          if (call === 2) {
+            return new Response(null, { status: 304 });
+          }
+          if (call === 3) {
+            return new Response(null, { status: 401 });
+          }
+          return new Response(
+            JSON.stringify([{ number: 43, html_url: "https://github.com/taekwondodev/dev-footer/pull/43", state: "open", draft: true, merged_at: null }]),
+            { status: 200, headers: { etag: 'W/"pr-43"' } },
+          );
+        });
+        try {
+          const deps = {
+            getToken: async () => `tok-${tokenVersion}`,
+            invalidateToken: () => {
+              invalidations += 1;
+              tokenVersion += 1;
+            },
+            ghFallback: async () => {
+              ghCalls += 1;
+              return { number: 77, url: "https://github.com/org/some-fork/pull/77", state: "open" };
+            },
+          };
+          const pr1 = await repoMod.readPullRequest(prRepo, "feat/etag", deps);
+          assert.deepEqual(pr1, { number: 42, url: "https://github.com/taekwondodev/dev-footer/pull/42", state: "open" });
+          const pr2 = await repoMod.readPullRequest(prRepo, "feat/etag", deps);
+          assert.deepEqual(pr2, pr1, "HTTP 304 reuses ETag-cached PR");
+          assert.equal(seenHeaders[1]["If-None-Match"], 'W/"pr-42"', "second REST request sends If-None-Match ETag");
+
+          const pr3 = await repoMod.readPullRequest(prRepo, "feat/retry", deps);
+          assert.equal(invalidations, 1, "HTTP 401 invalidates cached token once");
+          assert.equal(seenHeaders[2].Authorization, "Bearer tok-1");
+          assert.equal(seenHeaders[3].Authorization, "Bearer tok-2");
+          assert.deepEqual(pr3, { number: 43, url: "https://github.com/taekwondodev/dev-footer/pull/43", state: "draft" });
+
+          const forkPr = await repoMod.readPullRequest(forkRepo, "feat/upstream", deps);
+          assert.equal(ghCalls, 1, "fork repo with upstream remote routes to gh fallback without REST fetch");
+          assert.equal(call, 4, "fork fallback does not issue REST fetch");
+          assert.deepEqual(forkPr, { number: 77, url: "https://github.com/org/some-fork/pull/77", state: "open" });
+        } finally {
+          fetchMock.mock.restore();
+        }
+      } finally {
+        repoMod.invalidateRepoMeta(prRepo);
+        repoMod.invalidateRepoMeta(forkRepo);
+        rmSync(prRepo, { recursive: true, force: true });
+        rmSync(forkRepo, { recursive: true, force: true });
       }
-    } finally {
-      rmSync(shimDir, { recursive: true, force: true });
-      rmSync(customDir, { recursive: true, force: true });
     }
   } finally {
     repoMod.invalidateRepoMeta(fixture);
     rmSync(fixture, { recursive: true, force: true });
   }
 }
-console.log("ok - repo static metadata cache and invalidation");
+console.log("ok - repo static metadata cache, direct binaries, and REST PR mapping");
+
+// 6b. Copy-on-write sanitization, HUD clock fast path, list template renderer, and pre-filtered parseSession
+{
+  // plain / oneLine / plainDeep copy-on-write, __proto__ safety, and Cc equivalence
+  const cleanPayload = { id: "c1", nested: [{ label: "hello world", count: 3 }] };
+  assert.strictEqual(headerMod.plain("clean\ntext\tok"), "clean\ntext\tok", "plain preserves clean strings");
+  assert.strictEqual(headerMod.oneLine("clean text"), "clean text", "oneLine preserves clean strings");
+  assert.strictEqual(headerMod.plainDeep(cleanPayload, headerMod.oneLine), cleanPayload, "plainDeep returns clean input untouched (COW)");
+  const dirtyPayload = JSON.parse('{"__proto__":{"polluted":true},"bad\\u001bkey":"ok","keep":["a","b\\u0085c\\n\\td"],"cleanChild":{"x":"y"}}');
+  const cleanedDeep = headerMod.plainDeep(dirtyPayload, headerMod.oneLine);
+  assert.notStrictEqual(cleanedDeep, dirtyPayload, "plainDeep clones when dirty");
+  assert.equal(cleanedDeep["bad key"], "ok", "plainDeep sanitizes dirty keys");
+  assert.equal(cleanedDeep.keep[1], "b c d", "plainDeep strips C1 (0x85) and C0 controls");
+  assert.strictEqual(cleanedDeep.cleanChild, dirtyPayload.cleanChild, "plainDeep preserves clean sibling subtrees");
+  assert.ok(Object.hasOwn(cleanedDeep, "__proto__"), "plainDeep preserves own __proto__ data property without mutating prototype");
+  assert.equal(cleanedDeep.polluted, undefined, "plainDeep does not pollute object prototype");
+  assert.equal(headerMod.plain("a\x00b\nc\td\x9fe"), "a b\nc\td e", "plain strips C0/C1 while keeping newline and tab");
+
+  // createHudRenderer matches hudRows across widths and clock transitions, truly skipping Row 1 work on same-width ticks
+  const hudRenderer = hudMod.createHudRenderer();
+  let boldCalls = 0;
+  const spyTheme = new Proxy(darkTheme, {
+    get(target, prop, receiver) {
+      if (prop === "bold") {
+        return (value) => {
+          boldCalls += 1;
+          return target.bold(value);
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === "function" ? val.bind(target) : val;
+    },
+  });
+  const samplePlace = hudMod.sanitizePlace({
+    folder: "dev-日本語",
+    repoUrl: "https://github.com/taekwondodev/dev",
+    branch: "feat/fast-hud",
+    pullRequest: { number: 7, url: "https://github.com/taekwondodev/dev/pull/7", state: "open" },
+    diff: { added: 12, removed: 4 },
+    worktrees: 1,
+    session: "speed",
+    model: "claude-opus-5-5",
+    thinking: "high",
+  });
+  const baseTele = { context: { percent: 55 }, cost: 0.42, cacheHit: 91.5, runs: [100, 300, 200] };
+  for (const width of [160, 110, 90, 50, 30]) {
+    const t1 = { ...baseTele, clock: { remainingMs: 125_000 } };
+    const t2 = { ...baseTele, clock: { remainingMs: 124_000 } };
+    const t3 = { ...baseTele, clock: { remainingMs: 55_000 } };
+    const t4 = { ...baseTele, clock: "cold" };
+    const t5 = { ...baseTele, clock: { remainingMs: 120_000 } };
+    boldCalls = 0;
+    const r1 = hudRenderer.render(spyTheme, samplePlace, t1, width);
+    const afterFirst = boldCalls;
+    const r2 = hudRenderer.render(spyTheme, samplePlace, t2, width);
+    const afterSecond = boldCalls;
+    const r3 = hudRenderer.render(spyTheme, samplePlace, t3, width);
+    const r4 = hudRenderer.render(spyTheme, samplePlace, t4, width);
+    const r5 = hudRenderer.render(spyTheme, samplePlace, t5, width);
+    assert.deepEqual(r1, hudMod.hudRows(darkTheme, samplePlace, t1, width, true, true), `createHudRenderer matches hudRows at width ${width} (t1)`);
+    assert.deepEqual(r2, hudMod.hudRows(darkTheme, samplePlace, t2, width, true, true), `createHudRenderer matches hudRows at width ${width} (t2)`);
+    assert.deepEqual(r3, hudMod.hudRows(darkTheme, samplePlace, t3, width, true, true), `createHudRenderer matches hudRows at width ${width} (expiring)`);
+    assert.deepEqual(r4, hudMod.hudRows(darkTheme, samplePlace, t4, width, true, true), `createHudRenderer matches hudRows at width ${width} (cold)`);
+    assert.deepEqual(r5, hudMod.hudRows(darkTheme, samplePlace, t5, width, true, true), `createHudRenderer matches hudRows at width ${width} (cold->warm)`);
+    if (width >= 90) {
+      assert.ok(afterFirst > 0, `first render styles Row 1 at width ${width}`);
+      assert.equal(afterSecond, afterFirst, `same-width clock tick skips Row 1 styling at width ${width}`);
+    }
+  }
+
+  // createListRenderer: startup empty/zero-width renders before active view + frame/width equivalence
+  const listRenderer = listMod.createListRenderer();
+  assert.deepEqual(listRenderer.render(darkTheme, undefined, 100, 0, -1, -1, []), [], "empty initial render returns []");
+  assert.deepEqual(listRenderer.render(darkTheme, undefined, 0, 0, -1, -1, []), [], "zero-width render returns []");
+  const sampleView = {
+    sessionId: "s-list-eq",
+    children: [
+      { id: "r1", taskId: "fast-render", status: "running", coordinator: false, startedAt: 1000, turns: 3, model: "anthropic/claude-opus-5-5", context: { percent: 44 } },
+      { id: "r2", taskId: "retry-one", parent: "r1", status: "running", coordinator: false, startedAt: 2000, turns: 1, activity: { kind: "retrying", message: "429" } },
+      { id: "d1", taskId: "done-one", status: "completed", coordinator: false, startedAt: 500, completedAt: 4500, turns: 2 },
+    ],
+    commands: { running: 1, quiet: [{ id: "q1", taskId: "watch-build", since: 0 }] },
+    blocks: { agentsBlocked: false, reactivationSuspended: false },
+  };
+  const pre = listMod.ordered(sampleView.children);
+  for (const width of [140, 90, 60, 20]) {
+    for (let frame = 0; frame < 10; frame += 1) {
+      const actual = listRenderer.render(darkTheme, sampleView, width, 10_000, frame, 10, pre);
+      const expected = listMod.listRows(darkTheme, sampleView, width, 10_000, frame, pre);
+      assert.deepEqual(actual, expected, `createListRenderer matches listRows at width=${width} frame=${frame}`);
+    }
+  }
+
+  // parseSession skips irrelevant lines while preserving >512-char nestedCalls cursor advances and latest answer
+  const jsonl = [
+    JSON.stringify({ type: "session", cwd: "/Users/taekwondodev/Developer/dev-footer" }),
+    JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: "huge user payload".repeat(200) }] } }),
+    JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "tc-1", name: "read", arguments: { path: "/Users/taekwondodev/Developer/dev-footer/index.ts" } }, { type: "toolCall", id: "tc-2", name: "codemode", arguments: {} }, { type: "toolCall", id: "tc-3", name: "codemode", arguments: {} }] } }),
+    JSON.stringify({ type: "message", message: { role: "toolResult", toolCallId: "tc-1", content: [{ type: "text", text: "x".repeat(50_000) }] } }),
+    JSON.stringify({ type: "message", message: { role: "toolResult", toolCallId: "tc-2", content: [{ type: "text", text: "y".repeat(2_000) }], nestedCalls: { calls: [{ name: "grep", arguments: { pattern: "foo" } }] } } }),
+    JSON.stringify({ type: "message", message: { role: "toolResult", toolCallId: "tc-ignored", content: [{ type: "text", text: "z".repeat(4_000) }] } }),
+    JSON.stringify({ type: "message", message: { role: "toolResult", toolCallId: "tc-3", content: [{ type: "text", text: "w".repeat(2_000) }], nestedCalls: { calls: [{ name: "find", arguments: { pattern: "*.ts" } }] } } }),
+    '{ "type": "message", "message": { "role": "assistant", "content": [{ "type": "text", "text": "Final answer" }] } }',
+  ].join("\n");
+  const parsed = sessionMod.parseSession(jsonl);
+  assert.deepEqual(parsed, {
+    state: "ready",
+    trail: [["read index.ts", "grep foo", "find *.ts"]],
+    answer: "Final answer",
+  }, "parseSession produces exact trail across multiple >512-char nestedCalls toolResults");
+}
+console.log("ok - COW sanitization, HUD clock fast path, list template renderer, and parseSession");
 
 // 7. Shutdown cleanup: repeated session_start / session_shutdown cycles do not leak onSessionRead listeners
 {

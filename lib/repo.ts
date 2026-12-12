@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
-import { access, constants, open, readdir, readFile, stat } from 'node:fs/promises'
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { access, open, readdir, readFile, stat } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -30,17 +31,33 @@ const NO_REPO: RepoFacts = { worktrees: 0 }
 // unignored build directory from turning a refresh into a full scan.
 const UNTRACKED_FILES = 500
 const UNTRACKED_BYTES = 1024 * 1024
+const UNTRACKED_CONCURRENCY = 16
 // Git's binary heuristic: a NUL byte within the first 8000 bytes.
 const BINARY_PROBE = 8000
 const TIMEOUT_MS = 10_000
+
+// Direct macOS ARM64 binaries for this machine: skip fish PATH scans and /usr/bin/xcrun shims.
+const XCODE_GIT = '/Applications/Xcode.app/Contents/Developer/usr/bin/git'
+const CLT_GIT = '/Library/Developer/CommandLineTools/usr/bin/git'
+export const GIT_BINARY = existsSync(XCODE_GIT) ? XCODE_GIT : existsSync(CLT_GIT) ? CLT_GIT : '/usr/bin/git'
+export const GH_BINARY = '/opt/homebrew/bin/gh'
+const GITHUB_USER = 'taekwondodev'
+const GH_ENV: NodeJS.ProcessEnv = { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }
 
 interface Checkout {
   readonly root: string
   readonly common: string
 }
 
+interface RepoSlug {
+  readonly owner: string
+  readonly name: string
+}
+
 interface RepoMeta extends Checkout {
   readonly url?: string
+  readonly slug?: RepoSlug
+  readonly fork: boolean
   readonly defaultBranch?: string
 }
 
@@ -79,20 +96,26 @@ async function checkout(cwd: string): Promise<Checkout | undefined> {
   }
 }
 
-export function githubUrl(config: string): string | undefined {
+function githubSlug(config: string): RepoSlug | undefined {
   const origin = /\[remote "origin"\]([^[]*)/.exec(config)?.[1]
   const url = origin === undefined ? undefined : /^\s*url\s*=\s*(\S+)/m.exec(origin)?.[1]
   const match =
     url === undefined
       ? undefined
       : /^(?:git@github\.com:|ssh:\/\/git@github\.com\/|https:\/\/(?:[^@/]+@)?github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(url)
-  return match === null || match === undefined ? undefined : `https://github.com/${match[1]}/${match[2]}`
+  return match === null || match === undefined ? undefined : { owner: match[1]!, name: match[2]! }
+}
+
+export function githubUrl(config: string): string | undefined {
+  const slug = githubSlug(config)
+  return slug === undefined ? undefined : `https://github.com/${slug.owner}/${slug.name}`
 }
 
 // A linked worktree counts while the checkout its admin entry points to still exists.
 async function linkedWorktrees(common: string): Promise<number> {
   const admin = join(common, 'worktrees')
   const names = await readdir(admin).catch(() => [])
+  if (names.length === 0) return 0
   const alive = await Promise.all(
     names.map(name =>
       readFile(join(admin, name, 'gitdir'), 'utf8').then(
@@ -101,7 +124,9 @@ async function linkedWorktrees(common: string): Promise<number> {
       ),
     ),
   )
-  return alive.filter(Boolean).length
+  let count = 0
+  for (const ok of alive) if (ok) count++
+  return count
 }
 
 async function defaultBranch(common: string): Promise<string | undefined> {
@@ -109,66 +134,10 @@ async function defaultBranch(common: string): Promise<string | undefined> {
   return /^ref: refs\/remotes\/origin\/(.+)$/m.exec(head)?.[1]?.trim()
 }
 
-const PATH_GIT = 'git'
-const XCRUN_GIT = '/usr/bin/git'
-const XCRUN_FINDER = '/usr/bin/xcrun'
-
-const isExecutableFile = (path: string): Promise<boolean> =>
-  access(path, constants.X_OK).then(
-    () => stat(path).then(info => info.isFile(), () => false),
-    () => false,
-  )
-
-async function selectedInPath(name: string, pathValue: string): Promise<string | undefined> {
-  for (const dir of pathValue.split(delimiter)) {
-    if (!isAbsolute(dir)) return undefined
-    const candidate = join(dir, name)
-    if (await isExecutableFile(candidate)) return candidate
-  }
-  return undefined
-}
-
-// On macOS, /usr/bin/git is an xcrun shim that adds startup overhead on every scan;
-// resolve the underlying git binary once when PATH points at that shim.
-export async function resolveGitBinary(
-  pathValue = process.env.PATH ?? '',
-  shim = XCRUN_GIT,
-  finder = XCRUN_FINDER,
-): Promise<string> {
-  const selected = await selectedInPath(PATH_GIT, pathValue)
-  if (selected !== shim) return PATH_GIT
-  try {
-    const { stdout } = await run(finder, ['--find', PATH_GIT], { timeout: TIMEOUT_MS })
-    const found = stdout.trim()
-    if (isAbsolute(found) && found !== shim && (await isExecutableFile(found))) return found
-  } catch {}
-  return PATH_GIT
-}
-
-let gitBinaryPromise: Promise<string> | undefined
-
-const gitBinary = (): Promise<string> => {
-  gitBinaryPromise ??= resolveGitBinary()
-  return gitBinaryPromise
-}
-
 // --no-optional-locks keeps git from refreshing the index, so the footer writes nothing.
 async function git(root: string, ...args: string[]): Promise<string> {
-  const executable = await gitBinary()
   const options = { cwd: root, timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 }
-  try {
-    return (await run(executable, ['--no-optional-locks', ...args], options)).stdout
-  } catch (error) {
-    if (
-      executable !== PATH_GIT &&
-      (error as NodeJS.ErrnoException)?.code === 'ENOENT' &&
-      !(await isExecutableFile(executable))
-    ) {
-      gitBinaryPromise = Promise.resolve(PATH_GIT)
-      return (await run(PATH_GIT, ['--no-optional-locks', ...args], options)).stdout
-    }
-    throw error
-  }
+  return (await run(GIT_BINARY, ['--no-optional-locks', ...args], options)).stdout
 }
 
 export function shortstat(text: string): Diff {
@@ -195,20 +164,55 @@ async function fileLines(path: string): Promise<number> {
   }
 }
 
+async function countUntrackedLines(root: string, untracked: string): Promise<number> {
+  if (untracked.length === 0) return 0
+  const names: string[] = []
+  let start = 0
+  while (start < untracked.length && names.length < UNTRACKED_FILES) {
+    const end = untracked.indexOf('\0', start)
+    const sliceEnd = end === -1 ? untracked.length : end
+    if (sliceEnd > start) names.push(untracked.slice(start, sliceEnd))
+    if (end === -1) break
+    start = end + 1
+  }
+  if (names.length === 0) return 0
+  let total = 0
+  if (names.length <= UNTRACKED_CONCURRENCY) {
+    const counts = await Promise.all(names.map(name => fileLines(join(root, name))))
+    for (const lines of counts) total += lines
+    return total
+  }
+  let cursor = 0
+  const worker = async (): Promise<void> => {
+    while (cursor < names.length) {
+      const name = names[cursor++]!
+      const lines = await fileLines(join(root, name))
+      total += lines
+    }
+  }
+  await Promise.all(Array.from({ length: UNTRACKED_CONCURRENCY }, worker))
+  return total
+}
+
 // Tracked changes against HEAD, staged or not, plus the lines of untracked files.
+// --no-renames --no-ext-diff --no-textconv skip work that shortstat line counts never use.
 async function readDiff(root: string): Promise<Diff | undefined> {
   try {
     const [tracked, untracked] = await Promise.all([
-      git(root, 'diff', 'HEAD', '--shortstat'),
+      git(root, 'diff', 'HEAD', '--shortstat', '--no-renames', '--no-ext-diff', '--no-textconv'),
       git(root, 'ls-files', '--others', '--exclude-standard', '-z'),
     ])
-    const names = untracked.split('\0').filter(Boolean).slice(0, UNTRACKED_FILES)
-    const added = await Promise.all(names.map(name => fileLines(join(root, name))))
     const diff = shortstat(tracked)
-    return { added: diff.added + added.reduce((sum, lines) => sum + lines, 0), removed: diff.removed }
+    if (untracked.length === 0) return diff
+    const extra = await countUntrackedLines(root, untracked)
+    return extra === 0 ? diff : { added: diff.added + extra, removed: diff.removed }
   } catch {
     return undefined
   }
+}
+
+function isForkConfig(config: string): boolean {
+  return /\[remote "upstream"\]/.test(config) || /^\s*gh-resolved\s*=\s*(?!base\b)\S+/m.test(config)
 }
 
 async function readRepoMeta(cwd: string): Promise<RepoMeta | null> {
@@ -224,11 +228,14 @@ async function readRepoMeta(cwd: string): Promise<RepoMeta | null> {
     readFile(join(found.common, 'config'), 'utf8').catch(() => ''),
     defaultBranch(found.common),
   ])
-  const url = githubUrl(config)
+  const slug = githubSlug(config)
+  const url = slug === undefined ? undefined : `https://github.com/${slug.owner}/${slug.name}`
   const meta: RepoMeta = {
     root: found.root,
     common: found.common,
+    fork: isForkConfig(config),
     ...(url === undefined ? {} : { url }),
+    ...(slug === undefined ? {} : { slug }),
     ...(branch === undefined ? {} : { defaultBranch: branch }),
   }
   if (epoch === metaEpoch) cacheMeta(key, meta)
@@ -253,16 +260,118 @@ export function pullRequestState(state: string, isDraft: boolean): PullRequestSt
   return isDraft ? 'draft' : 'open'
 }
 
-// The latest pull request whose head is `branch`, through gh's own credentials.
-export async function readPullRequest(cwd: string, branch: string): Promise<PullRequest | undefined> {
-  try {
-    const { stdout } = await run('gh', ['pr', 'view', branch, '--json', 'number,url,state,isDraft'], {
-      cwd,
-      timeout: TIMEOUT_MS,
-      env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' },
+export function restPullRequest(item: unknown): PullRequest | undefined {
+  if (typeof item !== 'object' || item === null) return undefined
+  const record = item as Record<string, unknown>
+  if (typeof record.number !== 'number' || typeof record.html_url !== 'string') return undefined
+  const state: PullRequestState =
+    record.merged_at !== null && record.merged_at !== undefined
+      ? 'merged'
+      : record.state === 'closed'
+        ? 'closed'
+        : record.draft === true
+          ? 'draft'
+          : 'open'
+  return { number: record.number, url: record.html_url, state }
+}
+
+const PR_ETAG_LIMIT = 32
+const prEtagCache = new Map<string, { readonly etag: string; readonly value?: PullRequest }>()
+let ghTokenPromise: Promise<string | undefined> | undefined
+
+function cacheEtag(key: string, entry: { readonly etag: string; readonly value?: PullRequest }): void {
+  prEtagCache.delete(key)
+  prEtagCache.set(key, entry)
+  while (prEtagCache.size > PR_ETAG_LIMIT) prEtagCache.delete(prEtagCache.keys().next().value!)
+}
+
+function ghToken(): Promise<string | undefined> {
+  if (ghTokenPromise === undefined) {
+    const pending = run(GH_BINARY, ['auth', 'token'], { timeout: TIMEOUT_MS, env: GH_ENV }).then(
+      ({ stdout }) => {
+        const token = stdout.trim()
+        if (token === '') {
+          if (ghTokenPromise === pending) ghTokenPromise = undefined
+          return undefined
+        }
+        return token
+      },
+      () => {
+        if (ghTokenPromise === pending) ghTokenPromise = undefined
+        return undefined
+      },
+    )
+    ghTokenPromise = pending
+  }
+  return ghTokenPromise
+}
+
+export interface PullRequestDeps {
+  readonly getToken?: () => Promise<string | undefined>
+  readonly invalidateToken?: () => void
+  readonly ghFallback?: (cwd: string, branch: string) => Promise<PullRequest | undefined>
+}
+
+async function fetchRestPullRequest(slug: RepoSlug, branch: string, token: string): Promise<{ readonly status: number; readonly value?: PullRequest }> {
+  const key = `${slug.owner}/${slug.name}\0${branch}`
+  const cached = prEtagCache.get(key)
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'User-Agent': 'dev-footer',
+    ...(cached === undefined ? {} : { 'If-None-Match': cached.etag }),
+  }
+  const url = `https://api.github.com/repos/${slug.owner}/${slug.name}/pulls?head=${encodeURIComponent(`${slug.owner}:${branch}`)}&state=all&sort=created&direction=desc&per_page=1`
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) })
+  if (res.status === 304 && cached !== undefined) return { status: 304, value: cached.value }
+  if (!res.ok) return { status: res.status }
+  const items: unknown = await res.json()
+  const value = Array.isArray(items) ? restPullRequest(items[0]) : undefined
+  const etag = res.headers.get('etag')
+  if (etag !== null && etag !== '') cacheEtag(key, { etag, ...(value === undefined ? {} : { value }) })
+  return { status: res.status, value }
+}
+
+async function readPullRequestViaGh(cwd: string, branch: string): Promise<PullRequest | undefined> {
+  const { stdout } = await run(GH_BINARY, ['pr', 'view', branch, '--json', 'number,url,state,isDraft'], {
+    cwd,
+    timeout: TIMEOUT_MS,
+    env: GH_ENV,
+  })
+  const view = JSON.parse(stdout) as { number: number; url: string; state: string; isDraft: boolean }
+  return { number: view.number, url: view.url, state: pullRequestState(view.state, view.isDraft) }
+}
+
+// The latest pull request whose head is `branch`: direct GitHub REST + ETag for own non-fork
+// repos using a once-resolved gh token, with direct /opt/homebrew/bin/gh fallback for forks.
+export async function readPullRequest(
+  cwd: string,
+  branch: string,
+  deps?: PullRequestDeps,
+): Promise<PullRequest | undefined> {
+  const getToken = deps?.getToken ?? ghToken
+  const invalidateToken =
+    deps?.invalidateToken ??
+    (() => {
+      ghTokenPromise = undefined
     })
-    const view = JSON.parse(stdout) as { number: number; url: string; state: string; isDraft: boolean }
-    return { number: view.number, url: view.url, state: pullRequestState(view.state, view.isDraft) }
+  const ghFallback = deps?.ghFallback ?? readPullRequestViaGh
+  try {
+    const meta = await readRepoMeta(cwd)
+    if (meta?.slug?.owner === GITHUB_USER && !meta.fork) {
+      let token = await getToken()
+      if (token !== undefined) {
+        let result = await fetchRestPullRequest(meta.slug, branch, token)
+        if (result.status === 401) {
+          invalidateToken()
+          token = await getToken()
+          if (token !== undefined) result = await fetchRestPullRequest(meta.slug, branch, token)
+        }
+        if (result.status === 200 || result.status === 304) return result.value
+      }
+    }
+    return await ghFallback(cwd, branch)
   } catch {
     return undefined
   }

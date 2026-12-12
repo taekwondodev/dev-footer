@@ -37,7 +37,10 @@ const publicUrl = (value: string): string | undefined => {
 }
 
 export const TARGET_LIMIT = 120
-const capped = (text: string): string => [...text].slice(0, TARGET_LIMIT).join('')
+const capped = (text: string): string => (text.length <= TARGET_LIMIT ? text : [...text].slice(0, TARGET_LIMIT).join(''))
+
+const PATH_TOOLS: ReadonlySet<string> = new Set(['read', 'ls', 'edit', 'write'])
+const SEARCH_TOOLS: ReadonlySet<string> = new Set(['grep', 'find'])
 
 // The same allowlist as dev's live activity: no command or script text.
 export const trailItem = (name: string, args: unknown, cwd: string | undefined): string => {
@@ -45,8 +48,8 @@ export const trailItem = (name: string, args: unknown, cwd: string | undefined):
   const path = field('path') === undefined ? undefined : shortPath(field('path')!, cwd)
   const url = field('url')
   let target: string | undefined
-  if (['read', 'ls', 'edit', 'write'].includes(name)) target = path
-  else if (['grep', 'find'].includes(name)) target = field('pattern') ?? path
+  if (PATH_TOOLS.has(name)) target = path
+  else if (SEARCH_TOOLS.has(name)) target = field('pattern') ?? path
   else if (name === 'git_inspect') target = [field('operation'), path].filter(Boolean).join(' ') || undefined
   else if (name === 'read_url' && url !== undefined) target = publicUrl(url)
   return plain(target === undefined ? name : `${name} ${capped(redactSecrets(target).replace(/\s+/g, ' '))}`)
@@ -57,8 +60,24 @@ export function parseSession(content: string): Extract<SessionRead, { state: 're
   const nested = new Map<string, readonly string[]>()
   const turns: { readonly calls: readonly { readonly id: string; readonly name: string; readonly args: unknown }[] }[] = []
   let answer: string | undefined
-  for (const line of content.split('\n')) {
-    if (line === '') continue
+  let nextNested = content.indexOf('"nestedCalls"')
+  let start = 0
+  while (start < content.length) {
+    const nl = content.indexOf('\n', start)
+    const end = nl === -1 ? content.length : nl
+    const lineStart = start
+    start = nl === -1 ? content.length : nl + 1
+    if (end === lineStart) continue
+    // Inspect only the JSONL header envelope (first 512 chars) before slicing or parsing
+    // multi-megabyte toolResult/user lines.
+    const head = content.slice(lineStart, end - lineStart <= 512 ? end : lineStart + 512)
+    let relevant = head.includes('"assistant"') || head.includes('"session"')
+    if (!relevant && nextNested !== -1 && head.includes('"toolResult"')) {
+      if (nextNested < lineStart) nextNested = content.indexOf('"nestedCalls"', lineStart)
+      relevant = nextNested !== -1 && nextNested < end
+    }
+    if (!relevant) continue
+    const line = end - lineStart <= 512 ? head : content.slice(lineStart, end)
     let entry: unknown
     try {
       entry = JSON.parse(line)
@@ -71,26 +90,28 @@ export function parseSession(content: string): Extract<SessionRead, { state: 're
     const message = entry.message
     if (message.role === 'toolResult' && isObject(message.nestedCalls) && Array.isArray(message.nestedCalls.calls)) {
       const id = text(message.toolCallId)
-      if (id !== undefined)
-        nested.set(
-          id,
-          message.nestedCalls.calls.flatMap(call =>
-            isObject(call) && text(call.name) !== undefined ? [trailItem(call.name as string, call.arguments, cwd)] : [],
-          ),
-        )
+      if (id !== undefined) {
+        const mapped: string[] = []
+        for (const call of message.nestedCalls.calls) {
+          if (isObject(call) && text(call.name) !== undefined) mapped.push(trailItem(call.name as string, call.arguments, cwd))
+        }
+        nested.set(id, mapped)
+      }
     }
     if (message.role !== 'assistant' || !Array.isArray(message.content)) continue
-    const calls = message.content.flatMap(part =>
-      isObject(part) && part.type === 'toolCall' && text(part.name) !== undefined
-        ? [{ id: text(part.id) ?? '', name: part.name as string, args: part.arguments }]
-        : [],
-    )
+    const calls: { readonly id: string; readonly name: string; readonly args: unknown }[] = []
+    let reply = ''
+    for (const part of message.content) {
+      if (!isObject(part)) continue
+      if (part.type === 'toolCall' && text(part.name) !== undefined) {
+        calls.push({ id: text(part.id) ?? '', name: part.name as string, args: part.arguments })
+      } else if (part.type === 'text' && typeof part.text === 'string') {
+        reply += part.text
+      }
+    }
     if (calls.length > 0) turns.push({ calls })
-    const reply = message.content
-      .flatMap(part => (isObject(part) && part.type === 'text' && typeof part.text === 'string' ? [part.text] : []))
-      .join('')
-      .trim()
-    if (reply !== '') answer = plain(reply)
+    const trimmed = reply.trim()
+    if (trimmed !== '') answer = plain(trimmed)
   }
   const trail = turns.map(({ calls }) =>
     calls.flatMap(call => {

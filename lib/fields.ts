@@ -1,6 +1,5 @@
 // Shared structural guards, status helpers, keybinding hint contract and path shortening
 // reused across the subagent list and transcript renderers.
-import { homedir } from 'node:os'
 import type { Status } from './header.ts'
 
 export type Fields = Record<string, unknown>
@@ -30,7 +29,7 @@ export interface Hints {
   readonly keyText: (binding: typeof EXPAND) => string
 }
 
-const HOME = homedir()
+const HOME = '/Users/taekwondodev'
 
 export const shortPath = (path: string, cwd?: string, home = HOME): string => {
   if (cwd !== undefined && path.startsWith(`${cwd}/`)) return path.slice(cwd.length + 1)
