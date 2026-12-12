@@ -13,29 +13,16 @@ import {
   taskText,
   title,
 } from './header.ts'
-import { type Activity, type Child, isActive, type WorkView } from './view.ts'
+import { type Child, isActive, type WorkView } from './view.ts'
 
 export const LIST_ROWS = 5
 const NARROW = 100
 const TASK_COLUMNS = { wide: 34, narrow: 18 } as const
 const MIN_TASK = 8
-const MIN_ACTIVITY = 6
-// Cells kept for the activity before the task gives up any of its column.
-const ACTIVITY_RESERVE = 14
+const MIN_NOTE = 6
+// Cells kept for a state note (retrying, failed) before the task gives up any of its column.
+const NOTE_RESERVE = 14
 const LEAF = '   └ '
-
-export const activityLabel = (activity: Activity): string => {
-  switch (activity.kind) {
-    case 'tool':
-      return activity.target === undefined ? activity.name : `${activity.name} ${activity.target}`
-    case 'thinking':
-      return 'thinking…'
-    case 'writing':
-      return 'writing…'
-    case 'retrying':
-      return `retrying: ${activity.message}`
-  }
-}
 
 // Running work keeps its start order so rows do not jump; settled work puts the latest first,
 // so the overflow hides the oldest.
@@ -114,25 +101,16 @@ function rightColumn(theme: Theme, child: Child, narrow: boolean, now: number): 
 
 const pad = (text: string, columns: number): string => text + ' '.repeat(Math.max(0, columns - visibleWidth(text)))
 
-// A running tool reads like a tool call in the transcript: its name, then its target.
-function paintActivity(theme: Theme, activity: Activity): (text: string) => string {
-  switch (activity.kind) {
-    case 'tool': {
-      const { name } = activity
-      return text =>
-        text.startsWith(name) ? theme.fg('toolTitle', name) + theme.fg('muted', text.slice(name.length)) : theme.fg('toolTitle', text)
+// The list stays calm while work progresses normally: only exception states (retrying, failed)
+// surface beside the task; ordinary tool/thinking/writing activity stays in the ctrl+o trail.
+function noteOf(theme: Theme, child: Child): { readonly text: string; readonly paint: (text: string) => string } | undefined {
+  if (child.status === 'running' && child.activity?.kind === 'retrying') {
+    const detail = child.activity.message.trim()
+    return {
+      text: detail === '' ? 'retrying' : `retrying: ${detail}`,
+      paint: text => theme.fg('warning', text),
     }
-    case 'thinking':
-    case 'writing':
-      return text => theme.italic(theme.fg('thinkingText', text))
-    case 'retrying':
-      return text => theme.fg('muted', text)
   }
-}
-
-function activityOf(theme: Theme, child: Child): { readonly text: string; readonly paint: (text: string) => string } | undefined {
-  if (child.status === 'running' && child.activity !== undefined)
-    return { text: activityLabel(child.activity), paint: paintActivity(theme, child.activity) }
   // The list shows state only: a failure is its status word, its reason is in the transcript.
   if (child.status === 'failed') return { text: STATUS_WORDS.failed, paint: text => theme.fg('error', text) }
   return undefined
@@ -151,26 +129,31 @@ function childRow(theme: Theme, row: { readonly child: Child; readonly leaf: boo
     columns.lead,
   )
   const right = rightColumn(theme, child, narrow, now)
-  // Cells left for the task and the activity, each preceded by its gap.
+  // Cells left for the task and any state note, each preceded by its gap.
   const room = width - visibleWidth(right) - 2 - visibleWidth(lead)
   const task = taskText(child.taskId)
-  const activity = activityOf(theme, child)
-  const activityNeed = activity === undefined ? 0 : 3 + Math.min(ACTIVITY_RESERVE, visibleWidth(activity.text))
-  // The task keeps its column while the activity has its reserve; past that the task is
-  // cut first, down to a readable minimum, and the activity takes whatever is left.
-  let taskColumns = Math.min(columns.task, visibleWidth(task))
-  if (2 + taskColumns + activityNeed > room) taskColumns = Math.max(0, room - 2 - activityNeed)
-  if (taskColumns < MIN_TASK) taskColumns = Math.min(visibleWidth(task), MIN_TASK, Math.max(0, room - 2))
-  const aligned = activity !== undefined && 2 + columns.task + activityNeed <= room ? columns.task : taskColumns
+  const note = noteOf(theme, child)
   let left = lead
-  let used = 0
-  if (taskColumns > 0) {
-    left += `  ${theme.fg('muted', pad(truncateToWidth(task, taskColumns, '…'), aligned))}`
-    used = 2 + Math.max(aligned, taskColumns)
+  if (note === undefined) {
+    const taskColumns = Math.min(visibleWidth(task), Math.max(0, room - 2))
+    if (taskColumns > 0) left += `  ${theme.fg('muted', truncateToWidth(task, taskColumns, '…'))}`
+  } else {
+    const noteNeed = 3 + Math.min(NOTE_RESERVE, visibleWidth(note.text))
+    // The task keeps its column while the note has its reserve; past that the task is
+    // cut first, down to a readable minimum, and the note takes whatever is left.
+    let taskColumns = Math.min(columns.task, visibleWidth(task))
+    if (2 + taskColumns + noteNeed > room) taskColumns = Math.max(0, room - 2 - noteNeed)
+    if (taskColumns < MIN_TASK) taskColumns = Math.min(visibleWidth(task), MIN_TASK, Math.max(0, room - 2))
+    const aligned = 2 + columns.task + noteNeed <= room ? columns.task : taskColumns
+    let used = 0
+    if (taskColumns > 0) {
+      left += `  ${theme.fg('muted', pad(truncateToWidth(task, taskColumns, '…'), aligned))}`
+      used = 2 + Math.max(aligned, taskColumns)
+    }
+    const noteRoom = room - used - 3
+    if (noteRoom >= Math.min(MIN_NOTE, visibleWidth(note.text)))
+      left += `   ${note.paint(truncateToWidth(note.text, noteRoom, '…'))}`
   }
-  const activityRoom = room - used - 3
-  if (activity !== undefined && activityRoom >= Math.min(MIN_ACTIVITY, visibleWidth(activity.text)))
-    left += `   ${activity.paint(truncateToWidth(activity.text, activityRoom, '…'))}`
   const gap = Math.max(2, width - visibleWidth(left) - visibleWidth(right))
   return truncateToWidth(left + ' '.repeat(gap) + right, width, '…')
 }

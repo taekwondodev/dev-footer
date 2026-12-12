@@ -277,6 +277,45 @@ console.log("ok - transcript row render identity and invalidation");
     ],
     "ordered() groups leaves under roots, elevates coordinators with running leaves, and preserves status/time ordering",
   );
+
+  // listRows(): hide ordinary live activities (tool/thinking/writing), keep retrying (warning) & failed (error), let normal tasks breathe
+  const longTaskId = "refactor-subagent-footer-activity-rendering-x";
+  const activityView = {
+    sessionId: "sess-activity",
+    children: [
+      { ...mkChild("r-tool", "running", { startedAt: 1_000 }), taskId: longTaskId, model: "anthropic/claude-sonnet-4", activity: { kind: "tool", name: "grep", target: "src/work-controller.ts" } },
+      { ...mkChild("r-think", "running", { startedAt: 2_000 }), taskId: "audit-types", activity: { kind: "thinking" } },
+      { ...mkChild("r-write", "running", { startedAt: 3_000 }), taskId: "draft-summary", activity: { kind: "writing" } },
+      { ...mkChild("r-retry", "running", { startedAt: 4_000 }), taskId: "retry-task", activity: { kind: "retrying", message: "429 rate limit" } },
+      { ...mkChild("f-err", "failed", { startedAt: 5_000, completedAt: 9_000 }), taskId: "broken-task", error: "boom" },
+    ],
+    commands: { running: 0, quiet: [] },
+    blocks: { agentsBlocked: false, reactivationSuspended: false },
+  };
+  const renderedRows = listMod.listRows(darkTheme, activityView, 140, 10_000, 0);
+  assert.equal(renderedRows.length, 5);
+  assert.doesNotMatch(renderedRows[0], /grep|work-controller\.ts/, "running tool activity is hidden from child row");
+  assert.match(renderedRows[0], new RegExp(longTaskId.replaceAll("-", " ")), "normal row lets long task name use available width");
+  assert.doesNotMatch(renderedRows[1], /thinking/, "thinking activity is hidden from child row");
+  assert.doesNotMatch(renderedRows[2], /writing/, "writing activity is hidden from child row");
+  assert.ok(renderedRows[3].includes(darkTheme.fg("warning", "retrying: 429 rate limit")), "retrying activity renders in warning color");
+  assert.ok(renderedRows[4].includes(darkTheme.fg("error", "failed")), "failed status renders in error color");
+
+  const emptyRetryView = {
+    sessionId: "sess-retry-empty",
+    children: [{ ...mkChild("r-retry-empty", "running", { startedAt: 0 }), taskId: "retry-blank", activity: { kind: "retrying", message: "   " } }],
+    commands: { running: 0, quiet: [] },
+    blocks: { agentsBlocked: false, reactivationSuspended: false },
+  };
+  const emptyRetryRows = listMod.listRows(darkTheme, emptyRetryView, 120, 5_000, 0);
+  assert.ok(emptyRetryRows[0].includes(darkTheme.fg("warning", "retrying")), "blank retrying message renders plain warning label");
+  assert.doesNotMatch(emptyRetryRows[0], /retrying:/, "blank retrying message omits trailing colon");
+
+  for (const width of [120, 90, 60]) {
+    for (const row of listMod.listRows(darkTheme, activityView, width, 10_000, 0)) {
+      assert.ok(piTui.visibleWidth(row) <= width, `listRows stays within width ${width} (got ${piTui.visibleWidth(row)})`);
+    }
+  }
 }
 console.log("ok - HUD lazy layout, sanitization, and list ordering");
 
