@@ -205,7 +205,7 @@ export function createHudController(pi: ExtensionAPI, deps: HudDeps = DEFAULT_DE
     }
     ctx.ui.setFooter((tui: TUI, _theme, footerData) => {
       let tick: NodeJS.Timeout | undefined
-      let last: string[] = []
+      let last: readonly string[] = []
       const renderer = createHudRenderer()
       let valid = false
       let cWidth = -1
@@ -256,7 +256,7 @@ export function createHudController(pi: ExtensionAPI, deps: HudDeps = DEFAULT_DE
           cTheme = undefined
           renderer.invalidate()
         },
-        render(width: number): string[] {
+        render(width: number): readonly string[] {
           const currentCtx = active
           if (currentCtx === undefined) return last
           const { theme } = currentCtx.ui

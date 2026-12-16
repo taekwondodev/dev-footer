@@ -40,7 +40,7 @@ const resumeText = (continuation: string): string => {
 }
 
 class CallRow implements Component {
-  private cache: { readonly width: number; readonly source: string | undefined; readonly lines: string[] } | undefined
+  private cache: { readonly width: number; readonly source: string | undefined; readonly lines: readonly string[] } | undefined
 
   constructor(
     private readonly theme: Theme,
@@ -51,7 +51,7 @@ class CallRow implements Component {
     private readonly backdrop: (line: string) => string,
   ) {}
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     const source = this.url ?? this.state.source
     if (this.cache?.width === width && this.cache.source === source) return this.cache.lines
     const { theme } = this
@@ -80,7 +80,7 @@ const GAP = '  '
 class FactsRow implements Component {
   private readonly hintWidth: number
   private readonly factsWidth: number
-  private cache: { readonly width: number; readonly lines: string[] } | undefined
+  private cache: { readonly width: number; readonly lines: readonly string[] } | undefined
 
   constructor(
     private readonly theme: Theme,
@@ -93,7 +93,7 @@ class FactsRow implements Component {
     this.factsWidth = visibleWidth(facts)
   }
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     if (this.cache?.width === width) return this.cache.lines
     const room = width - this.hintWidth - 3 - this.factsWidth - GAP.length
     const title = this.title === undefined || room < TITLE_MIN ? '' : this.theme.fg('muted', truncateToWidth(this.title, room, '…')) + GAP

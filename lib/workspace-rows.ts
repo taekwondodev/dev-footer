@@ -323,7 +323,7 @@ function reportLines(theme: Theme, report: Fields, expanded: boolean, hints: Hin
 // Lines are rebuilt only when the width changes; render() reads memory only. Collapsed rows
 // are cut at the edge; expanded ones wrap, so ctrl+o shows every path, reason and command whole.
 class Rows implements Component {
-  private cache: { readonly width: number; readonly lines: string[] } | undefined
+  private cache: { readonly width: number; readonly lines: readonly string[] } | undefined
 
   constructor(
     private readonly lines: readonly Line[],
@@ -331,7 +331,7 @@ class Rows implements Component {
     private readonly theme: Theme,
   ) {}
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     if (this.cache?.width === width) return this.cache.lines
     const box = new Box(1, 1, panel(this.theme))
     const inner = Math.max(1, width - 2)

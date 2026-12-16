@@ -67,7 +67,7 @@ export function createListController(pi: ExtensionAPI): ListController {
             requestListRender = undefined
             renderer.invalidate()
           },
-          render(width: number): string[] {
+          render(width: number): readonly string[] {
             const now = Date.now()
             const frame = animating ? Math.floor(now / SPINNER_INTERVAL_MS) % SPINNER.length : -1
             const second = animating ? Math.floor(now / 1000) : -1

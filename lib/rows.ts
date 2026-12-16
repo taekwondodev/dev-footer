@@ -85,14 +85,14 @@ interface LaunchState {
 }
 
 class LaunchRow implements Component {
-  private cache: { readonly width: number; readonly launch: string | undefined; readonly lines: string[] } | undefined
+  private cache: { readonly width: number; readonly launch: string | undefined; readonly lines: readonly string[] } | undefined
 
   constructor(
     private readonly header: string,
     private readonly state: LaunchState,
   ) {}
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     const { launch } = this.state
     if (this.cache?.width === width && this.cache.launch === launch) return this.cache.lines
     const line = launch === undefined ? this.header : `${this.header}   ${launch}`
@@ -110,7 +110,7 @@ class LaunchRow implements Component {
 export class ErrorRow implements Component {
   private readonly short: string
   private readonly hasDetails: boolean
-  private cache: { readonly width: number; readonly lines: string[] } | undefined
+  private cache: { readonly width: number; readonly lines: readonly string[] } | undefined
 
   constructor(
     private readonly message: string,
@@ -122,7 +122,7 @@ export class ErrorRow implements Component {
     this.hasDetails = this.short !== oneLine(message).trim()
   }
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     if (this.cache?.width === width) return this.cache.lines
     const mark = `${this.theme.fg('error', '✗')} `
     let lines: string[]
@@ -413,7 +413,7 @@ class CommandRow implements Component {
   private readonly left: string
   private readonly hint: string
   private readonly details: Text
-  private cache: { readonly width: number; readonly lines: string[] } | undefined
+  private cache: { readonly width: number; readonly lines: readonly string[] } | undefined
 
   constructor(theme: Theme, mark: string, entry: Fields, meta: readonly string[], expanded: boolean, hints: Hints) {
     const output = outputOf(entry)
@@ -429,7 +429,7 @@ class CommandRow implements Component {
     this.details = new Text(lines.join('\n'), 0, 0)
   }
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     if (this.cache?.width === width) return this.cache.lines
     const header = this.hint === '' ? wrapTextWithAnsi(this.left, Math.max(1, width)) : [hinted(this.left, this.hint, width)]
     const lines = [...header, ...this.details.render(width)]
@@ -471,7 +471,7 @@ function quietRow(theme: Theme, entry: Fields, expanded: boolean, hints: Hints):
 
 // Lines are rebuilt only when the width or a session read changes; render() reads memory only.
 class OutcomeView implements Component {
-  private cache: { readonly width: number; readonly key: string; readonly lines: string[] } | undefined
+  private cache: { readonly width: number; readonly key: string; readonly lines: readonly string[] } | undefined
 
   constructor(
     private readonly outcomes: readonly Outcome[],
@@ -489,7 +489,7 @@ class OutcomeView implements Component {
       .join('|')
   }
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     const key = this.key()
     if (this.cache?.width === width && this.cache.key === key) return this.cache.lines
     const box = new Box(1, 1, panel(this.theme))
@@ -537,7 +537,7 @@ export const quietRenderer: MessageRenderer = (message, options, theme) => {
 
 // A titled panel row: the header with its hint at the right edge, then the lines under it.
 class PanelRow implements Component {
-  private cache: { readonly width: number; readonly lines: string[] } | undefined
+  private cache: { readonly width: number; readonly lines: readonly string[] } | undefined
 
   constructor(
     private readonly header: string,
@@ -546,7 +546,7 @@ class PanelRow implements Component {
     private readonly theme: Theme,
   ) {}
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     if (this.cache?.width === width) return this.cache.lines
     const box = new Box(1, 1, panel(this.theme))
     box.addChild(new Text([hinted(this.header, this.hint, Math.max(1, width - 2)), ...this.lines].join('\n'), 0, 0))
