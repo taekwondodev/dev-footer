@@ -1,12 +1,10 @@
 // Transcript rows for dev's workspace messages, drawn from `details`: `/workspace` answers
-// and sweep receipts (`dev/workspace`), receipts
-// that changed nothing (`dev/workspace-receipt` entries), admissions refused for review
-// (`dev/workspace-refusal` entries) and switches (`dev/workspace-switch`). A `/workspace`
-// answer without `details` is a sentence for the user; it is drawn whole under the title.
+// (`dev/workspace`), admissions refused for review (`dev/workspace-refusal` entries) and
+// switches (`dev/workspace-switch`). A `/workspace` answer without `details` is a sentence
+// for the user; it is drawn whole under the title.
 // A workspace is named by its short id, and a managed worktree by `worktree <id>` instead of
 // its long path; a listed workspace also shows its head, the branch checked out there or the
-// commit when detached. ctrl+o adds paths, reasons, next actions and the rows a collapsed
-// sweep leaves out.
+// commit when detached. ctrl+o adds paths, reasons and next actions.
 import { basename } from 'node:path'
 import type { EntryRenderer, MessageRenderer, Theme, ThemeColor } from '@earendil-works/pi-coding-agent'
 import { Box, type Component, sliceByColumn, Text, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui'
@@ -41,15 +39,6 @@ const task = (theme: Theme, taskId: unknown): string =>
 const STATUS_WIDTH = 9
 const status = (theme: Theme, color: ThemeColor, word: string): string => theme.fg(color, word.padEnd(STATUS_WIDTH))
 
-const SWEEP_STATUS: Record<string, readonly [ThemeColor, string]> = {
-  removed: ['success', 'removed'],
-  released: ['success', 'released'],
-  'review-required': ['error', 'review'],
-  retained: ['dim', 'kept'],
-  skipped: ['dim', 'skipped'],
-  deferred: ['dim', 'deferred'],
-}
-
 const VIEW_STATUS: Record<string, readonly [ThemeColor, string]> = {
   active: ['accent', 'active'],
   paused: ['muted', 'paused'],
@@ -59,7 +48,7 @@ const VIEW_STATUS: Record<string, readonly [ThemeColor, string]> = {
   removed: ['dim', 'removed'],
 }
 
-const statusOf = (theme: Theme, table: typeof SWEEP_STATUS, outcome: unknown): string => {
+const statusOf = (theme: Theme, table: typeof VIEW_STATUS, outcome: unknown): string => {
   const [color, word] = table[String(outcome)] ?? ['dim', String(outcome)]
   return status(theme, color, word)
 }
@@ -120,11 +109,6 @@ function table(rows: readonly Row[]): Line[] {
   })
 }
 
-const MOMENTS: Record<string, string> = {
-  allocation: 'before creating a worktree',
-  quit: 'at quit',
-}
-
 // Dev's words for a use's stage and a pending operation, as `/workspace` prints them; a value
 // this table does not know is shown as dev sent it.
 const USE_STAGES: Record<string, string> = {
@@ -138,53 +122,6 @@ const USE_STAGES: Record<string, string> = {
 }
 const PENDING_KINDS: Record<string, string> = { handoff: 'switch', allocation: 'create' }
 const worded = (table: Record<string, string>, value: unknown): string => table[String(value)] ?? String(value)
-
-interface SweepRow extends Row {
-  readonly outcome: string
-  readonly changed: boolean
-  readonly reason?: string
-}
-
-function sweepRow(theme: Theme, row: Fields): SweepRow {
-  const base = (outcome: string, changed: boolean, place: string, reason: string | undefined): SweepRow => ({
-    outcome,
-    changed,
-    status: statusOf(theme, SWEEP_STATUS, outcome),
-    place,
-    trail: task(theme, row.taskId),
-    details: [],
-    ...(reason === undefined ? {} : { reason }),
-  })
-  switch (row.kind) {
-    case 'workspace': {
-      const outcome = String(row.outcome)
-      const verdict = isObject(row.verdict) ? text(row.verdict.reason) : undefined
-      const reason = outcome === 'review-required' ? text(row.reason) : verdict
-      return base(outcome, outcome !== 'retained' && outcome !== 'skipped', place(theme, row), reason)
-    }
-    case 'task-artifacts': {
-      const outcome = String(row.outcome)
-      return base(outcome, true, theme.fg('text', 'artifacts'), outcome === 'review-required' ? text(row.reason) : undefined)
-    }
-    case 'task-deferred':
-      return base('deferred', false, '', undefined)
-    case 'task-failure':
-      return base('review-required', true, '', text(row.reason))
-    default:
-      return { ...base('review-required', true, theme.fg('text', 'repository'), text(row.reason)), trail: '' }
-  }
-}
-
-const SWEEP_ORDER = Object.keys(SWEEP_STATUS)
-
-const counts = (rows: readonly SweepRow[]): string => {
-  const byOutcome = new Map<string, number>()
-  for (const row of rows) byOutcome.set(row.outcome, (byOutcome.get(row.outcome) ?? 0) + 1)
-  return [...byOutcome]
-    .toSorted(([left], [right]) => SWEEP_ORDER.indexOf(left) - SWEEP_ORDER.indexOf(right))
-    .map(([outcome, count]) => `${count} ${SWEEP_STATUS[outcome]?.[1] ?? outcome}`)
-    .join(' · ')
-}
 
 const header = (theme: Theme, title: string, rest: string, hint: string): Header => ({
   left: `${theme.bold(theme.fg('toolTitle', title))}  ${rest}`,
@@ -222,25 +159,6 @@ function hangingLines(theme: Theme, { lead, text, color, path }: Hanging, width:
   const rows = path === true ? pathRows(text, room) : wrapTextWithAnsi(text, room)
   const under = ' '.repeat(visibleWidth(lead))
   return rows.map((row, index) => (index === 0 ? lead : under) + theme.fg(color, row))
-}
-
-// The header counts every outcome, so collapsed rows leave out kept and skipped ones silently.
-function sweepLines(theme: Theme, receipt: Fields, expanded: boolean, hints: Hints): Line[] {
-  const all = objects(receipt.rows).map(row => sweepRow(theme, row))
-  if (all.length === 0) return []
-  const shown = (expanded ? all : all.filter(row => row.changed)).map(row => ({
-    ...row,
-    details:
-      row.reason !== undefined && (expanded || row.outcome === 'review-required')
-        ? [detail(expanded ? oneLine(row.reason) : cause(row.reason), row.outcome === 'review-required' ? 'muted' : 'dim')]
-        : [],
-  }))
-  const moment = MOMENTS[String(receipt.moment)]
-  // A check that freed nothing says so first: kept and skipped rows are not cleanup.
-  const nothing = all.some(row => row.changed) ? [] : ['nothing removed']
-  const summary = [...(moment === undefined ? [] : [moment]), ...nothing, counts(all)].join(' · ')
-  const hint = shown.length < all.length || all.some(row => row.reason !== undefined) ? hintOf(expanded, hints) : ''
-  return [header(theme, 'checkout cleanup', theme.fg('muted', summary), hint), ...table(shown)]
 }
 
 function viewRow(theme: Theme, view: Fields, expanded: boolean, current: unknown): Row {
@@ -375,20 +293,12 @@ function answerLines(theme: Theme, content: unknown): Line[] {
 export const workspaceMessageRenderer: MessageRenderer = (message, options, theme) => {
   const details = facts(message.details)
   if (!isObject(details)) return rows(answerLines(theme, message.content), true, theme)
-  if (details.kind === 'sweep' && isObject(details.receipt))
-    return rows(sweepLines(theme, details.receipt, options.expanded, options), options.expanded, theme)
   return rows(reportLines(theme, details, options.expanded, options), options.expanded, theme)
 }
 
-export const receiptEntryRenderer: EntryRenderer = (entry, options, theme) => {
-  const data = facts(entry.data)
-  if (!isObject(data) || data.kind !== 'sweep' || !isObject(data.receipt)) return undefined
-  return rows(sweepLines(theme, data.receipt, options.expanded, options), options.expanded, theme)
-}
-
 // A refusal that ended the turn has no answer from the model: the cause of the refusal and the
-// next step are always shown, cut at the edge; ctrl+o wraps the whole reason. As in a sweep,
-// only the status is red.
+// next step are always shown, cut at the edge; ctrl+o wraps the whole reason.
+// Only the status is red.
 function refusalLines(theme: Theme, refusal: Fields, expanded: boolean, hints: Hints): Line[] {
   const reason = text(refusal.reason)
   if (reason === undefined) return []

@@ -13,7 +13,7 @@ import { createListController, LIST_WIDGET } from './lib/list-controller.ts'
 import { readUrlRenderers } from './lib/read-url-rows.ts'
 import { inspectionRenderer, outcomeRenderer, quietRenderer, recoveryRenderer, workRenderers } from './lib/rows.ts'
 import { onSessionRead } from './lib/session.ts'
-import { handoffRenderer, receiptEntryRenderer, refusalEntryRenderer, workspaceMessageRenderer } from './lib/workspace-rows.ts'
+import { handoffRenderer, refusalEntryRenderer, workspaceMessageRenderer } from './lib/workspace-rows.ts'
 
 export { LIST_WIDGET }
 
@@ -28,7 +28,6 @@ function registerTranscriptRenderers(pi: ExtensionAPI): void {
   pi.registerMessageRenderer('dev/work-recovery', recoveryRenderer)
   pi.registerMessageRenderer('dev/workspace', workspaceMessageRenderer)
   pi.registerMessageRenderer('dev/workspace-switch', handoffRenderer)
-  pi.registerEntryRenderer('dev/workspace-receipt', receiptEntryRenderer)
   pi.registerEntryRenderer('dev/workspace-refusal', refusalEntryRenderer)
 }
 
