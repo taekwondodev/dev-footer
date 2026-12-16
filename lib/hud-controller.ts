@@ -1,6 +1,7 @@
 // HUD footer lifecycle: caches rendered HUD rows via scalar comparisons (zero allocations
 // on cache hit), updates session stats incrementally, gates and coalesces background repo
 // scans, and ignores stale cwd lookups. Specialized for dev on macOS + Rex.
+import { homedir } from 'node:os'
 import { basename } from 'node:path'
 import type { ExtensionAPI, ExtensionContext, Theme } from '@earendil-works/pi-coding-agent'
 import type { TUI } from '@earendil-works/pi-tui'
@@ -67,8 +68,27 @@ export function turnMutated(event: unknown): boolean {
 
 type RefreshReason = 'force' | 'mutation' | 'agent_end'
 
+// Dev marks a conversation started outside Git with a `dev/mode` entry and never lets it
+// write inside a checkout, so the HUD reads no repository facts for it.
+const isNonGitSession = (ctx: ExtensionContext): boolean => {
+  for (const entry of ctx.sessionManager.getEntries()) {
+    if (entry.type === 'custom' && entry.customType === 'dev/mode')
+      return isObject(entry.data) && entry.data.mode === 'non-git'
+  }
+  return false
+}
+
+// A checkout is named by its folder; a non-Git folder under home by its path from `~`.
+const folderLabel = (cwd: string, nonGit: boolean): string => {
+  if (!nonGit) return basename(cwd)
+  const home = homedir()
+  if (cwd === home) return '~'
+  return cwd.startsWith(`${home}/`) ? `~${cwd.slice(home.length)}` : basename(cwd)
+}
+
 export function createHudController(pi: ExtensionAPI, deps: HudDeps = DEFAULT_DEPS): HudController {
   let enabled = true
+  let nonGit = false
   let active: ExtensionContext | undefined
   let lastSessionCwd: string | undefined
   let respondedAt: number | undefined
@@ -122,7 +142,7 @@ export function createHudController(pi: ExtensionAPI, deps: HudDeps = DEFAULT_DE
 
   // One read at a time: a request during a read reruns it once afterwards with the current session.
   const refreshRepo = (ctx: ExtensionContext, reason: RefreshReason): void => {
-    if (!enabled) return
+    if (!enabled || nonGit) return
     const cwd = ctx.sessionManager.getCwd()
     if (reason === 'agent_end') {
       if (reading) return
@@ -227,7 +247,7 @@ export function createHudController(pi: ExtensionAPI, deps: HudDeps = DEFAULT_DE
       requestFooterRender = () => tui.requestRender()
       currentBranch = () => footerData.getGitBranch()
       const unsubscribe = footerData.onBranchChange(() => {
-        if (active !== undefined) {
+        if (active !== undefined && !nonGit) {
           deps.invalidateRepoMeta(active.sessionManager.getCwd())
           refreshRepo(active, 'force')
         }
@@ -319,7 +339,7 @@ export function createHudController(pi: ExtensionAPI, deps: HudDeps = DEFAULT_DE
           if (!placeUnchanged) {
             if (cwd !== cCwd) {
               cCwd = cwd
-              cFolder = basename(cwd)
+              cFolder = folderLabel(cwd, nonGit)
             }
             cRepo = repo
             cBranch = branch
@@ -383,7 +403,8 @@ export function createHudController(pi: ExtensionAPI, deps: HudDeps = DEFAULT_DE
         lastScanCwd = undefined
       }
       lastSessionCwd = cwd
-      deps.invalidateRepoMeta(cwd)
+      nonGit = isNonGitSession(ctx)
+      if (!nonGit) deps.invalidateRepoMeta(cwd)
       installFooter(ctx)
       refreshRepo(ctx, 'force')
     },

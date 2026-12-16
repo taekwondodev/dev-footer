@@ -684,6 +684,101 @@ console.log("ok - subagent list render caching and ticker coalescing");
 }
 console.log("ok - HUD caching, stale-cwd race guard, and repo refresh coalescing");
 
+// 5b. Dev conversations started outside Git: no repository reads, folder named from home
+{
+  const savedHome = process.env.HOME;
+  process.env.HOME = "/Users/test";
+  const repoCalls = [];
+  const invalidated = [];
+  const deps = {
+    readRepoFacts(cwd) {
+      repoCalls.push(cwd);
+      return Promise.resolve({ worktrees: 0 });
+    },
+    readPullRequest() {
+      throw new Error("no pull request lookup expected");
+    },
+    invalidateRepoMeta(cwd) {
+      invalidated.push(cwd);
+    },
+  };
+  const hud = hudControllerMod.createHudController({ getThinkingLevel: () => "medium" }, deps);
+  const NON_GIT = [{ type: "custom", id: "m", parentId: null, timestamp: "", customType: "dev/mode", data: { mode: "non-git" } }];
+  let footerComp;
+  let branchChanged;
+  let cwd = "/Users/test";
+  let entries = NON_GIT;
+  const fakeFooterData = {
+    getGitBranch: () => null,
+    onBranchChange: (listener) => {
+      branchChanged = listener;
+      return () => {};
+    },
+  };
+  const makeCtx = () => ({
+    mode: "tui",
+    model: { provider: "anthropic", id: "claude-sonnet-4", reasoning: false },
+    getContextUsage: () => undefined,
+    sessionManager: {
+      getCwd: () => cwd,
+      getSessionId: () => `s-${cwd}`,
+      getLeafId: () => null,
+      getSessionName: () => undefined,
+      getEntries: () => entries,
+      getBranch: () => [],
+    },
+    ui: {
+      theme: darkTheme,
+      setFooter(factory) {
+        footerComp?.dispose();
+        footerComp = factory ? factory({ requestRender() {} }, darkTheme, fakeFooterData) : undefined;
+      },
+    },
+  });
+  const visible = (lines) => lines.join("\n").replace(/\x1b\[[0-9;]*m|\x1b\]8;[^\x07]*\x07/g, "");
+  const folder = () => {
+    const row = visible(footerComp.render(160)).split("\n").find((line) => line.includes("claude-sonnet-4"));
+    return row.slice(0, row.indexOf("claude-sonnet-4")).trim().split(/\s+/).at(-1);
+  };
+  try {
+    const ctx = makeCtx();
+    hud.start(ctx);
+    assert.equal(folder(), "~", "home is drawn as ~");
+    hud.onTurnEnd({ toolResults: [{ toolName: "bash" }, { toolName: "write" }] }, ctx);
+    hud.onAgentEnd(ctx);
+    branchChanged();
+    hud.toggle(ctx);
+    hud.toggle(ctx);
+    await Promise.resolve();
+    assert.deepEqual(repoCalls, [], "non-Git sessions never read repository facts");
+    assert.deepEqual(invalidated, [], "non-Git sessions never touch repository metadata");
+
+    for (const [dir, expected] of [
+      ["/Users/test/Documents/notes", "~/Documents/notes"],
+      ["/Users/testing", "testing"],
+      ["/tmp/scratch", "scratch"],
+    ]) {
+      hud.shutdown();
+      cwd = dir;
+      hud.start(makeCtx());
+      assert.equal(folder(), expected, `non-Git ${dir} is drawn as ${expected}`);
+    }
+    assert.deepEqual(repoCalls, [], "no repository reads across non-Git sessions");
+
+    hud.shutdown();
+    cwd = "/Users/test/repo";
+    entries = [];
+    hud.start(makeCtx());
+    assert.equal(folder(), "repo", "Git sessions keep the checkout folder name");
+    assert.deepEqual(repoCalls, ["/Users/test/repo"], "Git sessions still read repository facts");
+  } finally {
+    hud.shutdown();
+    footerComp?.dispose();
+    process.env.HOME = savedHome;
+  }
+}
+console.log("ok - non-Git sessions skip repository reads and name the folder from home");
+
 // 6. Real git repo metadata cache + invalidation
 {
   const fixture = mkdtempSync(join(tmpdir(), "dev-footer-repo-"));

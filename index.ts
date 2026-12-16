@@ -4,9 +4,9 @@
 //
 // Pi renders on every frame, so render() does no I/O: the list draws the latest view,
 // the HUD draws repository facts read in the background after mutating turns (one read at a
-// time, gh at most once a minute per branch), and the renderers draw `details` and the
-// cached session reads. Nothing runs while idle except the list's spinner while a child
-// is active and the cache clock while it counts down.
+// time, gh at most once a minute per branch, none in a conversation started outside Git),
+// and the renderers draw `details` and the cached session reads. Nothing runs while idle
+// except the list's spinner while a child is active and the cache clock while it counts down.
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { createHudController } from './lib/hud-controller.ts'
 import { createListController, LIST_WIDGET } from './lib/list-controller.ts'
