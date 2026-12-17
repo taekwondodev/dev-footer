@@ -54,7 +54,6 @@ const invokedSkill = (prompt: unknown): string | undefined => {
 
 const roleOf = (fields: Fields): Role => ({
   ...(text(fields.invokedSkill) === undefined ? {} : { skill: text(fields.invokedSkill)! }),
-  coordinator: fields.coordinate === true,
   ...(text(fields.access) === undefined ? {} : { access: text(fields.access)! }),
 })
 
@@ -151,7 +150,6 @@ function renderCall(args: unknown, theme: Theme, state: LaunchState): Component 
       const skill = text(input.skill) ?? invokedSkill(input.prompt)
       const role: Role = {
         ...(skill === undefined ? {} : { skill }),
-        coordinator: input.coordinate === true,
         access: text(input.access) ?? 'read-only',
       }
       return new LaunchRow(childHeader(theme, role, text(input.taskId) ?? ''), state)

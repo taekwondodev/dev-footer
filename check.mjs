@@ -240,45 +240,44 @@ console.log("ok - transcript row render identity and invalidation");
   assert.doesNotMatch(narrow, /#2/, "narrow HUD drops pull request at compact detail");
   assert.doesNotMatch(narrow, /perf session/, "narrow HUD drops secondary row at compact detail");
 
-  // ordered(): root/leaf grouping, active leaf elevates settled coordinator, start/complete ordering
+  // ordered(): flat status ordering, start order for active rows, latest-completed first for settled rows
   const mkChild = (id, status, opts = {}) => ({
     id,
     taskId: id,
     status,
-    coordinator: opts.coordinator ?? false,
     startedAt: opts.startedAt ?? 0,
     ...(opts.completedAt === undefined ? {} : { completedAt: opts.completedAt }),
-    ...(opts.parent === undefined ? {} : { parent: opts.parent }),
     turns: 1,
   });
   const children = [
     mkChild("done-old", "completed", { startedAt: 1, completedAt: 10 }),
     mkChild("done-new", "completed", { startedAt: 2, completedAt: 20 }),
-    mkChild("coord-settled", "completed", { coordinator: true, startedAt: 5, completedAt: 15 }),
-    mkChild("leaf-done", "completed", { parent: "coord-settled", startedAt: 6, completedAt: 12 }),
-    mkChild("leaf-running", "running", { parent: "coord-settled", startedAt: 7 }),
+    mkChild("wait-one", "waiting", { startedAt: 6 }),
     mkChild("run-later", "running", { startedAt: 8 }),
     mkChild("run-earlier", "running", { startedAt: 3 }),
-    mkChild("orphan-failed", "failed", { parent: "missing-parent", startedAt: 4, completedAt: 9 }),
+    mkChild("failed-one", "failed", { startedAt: 4, completedAt: 9 }),
   ];
   const rows = listMod.ordered(children);
   assert.deepEqual(
-    rows.map((r) => [r.child.id, r.leaf, r.live]),
+    rows.map((r) => [r.child.id, r.live]),
     [
-      // Running rank roots: run-earlier (startedAt 3), run-later (startedAt 8), coord-settled (rank=running via leaf-running, settled byStatus)
-      // Wait: coord-settled has status=completed (STATUS_ORDER 5) while run-earlier/run-later have status=running (0),
-      // so tie-breaking equal rank (0) by byStatus puts running roots first (3 then 8), then coord-settled + its leaves!
-      ["run-earlier", false, true],
-      ["run-later", false, true],
-      ["coord-settled", false, true],
-      ["leaf-running", true, true],
-      ["leaf-done", true, true],
-      ["orphan-failed", false, false],
-      ["done-new", false, false],
-      ["done-old", false, false],
+      ["run-earlier", true],
+      ["run-later", true],
+      ["wait-one", true],
+      ["failed-one", false],
+      ["done-new", false],
+      ["done-old", false],
     ],
-    "ordered() groups leaves under roots, elevates coordinators with running leaves, and preserves status/time ordering",
+    "ordered() sorts children by status, start time for active work, and completion time for settled work",
   );
+  const parsedRealView = viewMod.asWorkView({
+    sessionId: "sess-real",
+    children,
+    commands: { running: 0, quiet: [] },
+    blocks: { agentsBlocked: false, reactivationSuspended: false },
+  });
+  assert.ok(parsedRealView !== undefined, "asWorkView() accepts dev/work-view payloads without coordinator or parent fields");
+  assert.equal(parsedRealView.children.length, children.length);
 
   // listRows(): hide ordinary live activities (tool/thinking/writing), keep retrying (warning) & failed (error), let normal tasks breathe
   const longTaskId = "refactor-subagent-footer-activity-rendering-x";
@@ -475,7 +474,7 @@ console.log("ok - incremental SessionStatsTracker equivalence");
     const emitView = (status, turns) =>
       events.emit(viewMod.WORK_VIEW_EVENT, {
         sessionId: "sess-list",
-        children: [{ id: "c1", taskId: "build-feature", status, coordinator: false, startedAt: 0, turns }],
+        children: [{ id: "c1", taskId: "build-feature", status, startedAt: 0, turns }],
         commands: { running: 0, quiet: [] },
         blocks: { agentsBlocked: false, reactivationSuspended: false },
       });
@@ -995,9 +994,9 @@ console.log("ok - repo static metadata cache, direct binaries, and REST PR mappi
   const sampleView = {
     sessionId: "s-list-eq",
     children: [
-      { id: "r1", taskId: "fast-render", status: "running", coordinator: false, startedAt: 1000, turns: 3, model: "anthropic/claude-opus-5-5", context: { percent: 44 } },
-      { id: "r2", taskId: "retry-one", parent: "r1", status: "running", coordinator: false, startedAt: 2000, turns: 1, activity: { kind: "retrying", message: "429" } },
-      { id: "d1", taskId: "done-one", status: "completed", coordinator: false, startedAt: 500, completedAt: 4500, turns: 2 },
+      { id: "r1", taskId: "fast-render", status: "running", startedAt: 1000, turns: 3, model: "anthropic/claude-opus-5-5", context: { percent: 44 } },
+      { id: "r2", taskId: "retry-one", status: "running", startedAt: 2000, turns: 1, activity: { kind: "retrying", message: "429" } },
+      { id: "d1", taskId: "done-one", status: "completed", startedAt: 500, completedAt: 4500, turns: 2 },
     ],
     commands: { running: 1, quiet: [{ id: "q1", taskId: "watch-build", since: 0 }] },
     blocks: { agentsBlocked: false, reactivationSuspended: false },

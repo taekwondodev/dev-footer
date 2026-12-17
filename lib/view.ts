@@ -14,10 +14,8 @@ export type Activity =
 export interface Child {
   readonly id: string
   readonly taskId: string
-  readonly parent?: string
   readonly status: Status
   readonly skill?: string
-  readonly coordinator: boolean
   readonly access?: string
   readonly model?: string
   readonly effort?: string
@@ -63,11 +61,9 @@ const isChild = (value: unknown): value is Child =>
   isObject(value) &&
   typeof value.id === 'string' &&
   typeof value.taskId === 'string' &&
-  optional(value.parent, 'string') &&
   typeof value.status === 'string' &&
   STATUSES.has(value.status) &&
   optional(value.skill, 'string') &&
-  typeof value.coordinator === 'boolean' &&
   optional(value.access, 'string') &&
   optional(value.model, 'string') &&
   optional(value.effort, 'string') &&

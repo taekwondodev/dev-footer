@@ -1,4 +1,4 @@
-// The subagent list below the editor: one aligned row per child of the current batch, leaves under their coordinator, at most five
+// The subagent list below the editor: one aligned row per child of the current batch, at most five
 // rows; running commands follow the live rows, then settled rows, overflow and blocking notices.
 import type { Theme } from '@earendil-works/pi-coding-agent'
 import { truncateToWidth, visibleWidth } from '@earendil-works/pi-tui'
@@ -24,8 +24,6 @@ const MIN_TASK = 8
 const MIN_NOTE = 6
 // Cells kept for a state note (retrying, failed) before the task gives up any of its column.
 const NOTE_RESERVE = 14
-const LEAF = '   └ '
-const LEAF_WIDTH = 5
 
 // Running work keeps its start order so rows do not jump; settled work puts the latest first,
 // so the overflow hides the oldest.
@@ -37,54 +35,11 @@ const byStatus = (left: Child, right: Child): number =>
 
 export interface OrderedRow {
   readonly child: Child
-  readonly leaf: boolean
   readonly live: boolean
 }
 
-// Roots by status, each followed by its own leaves by status. A group with a running leaf ranks
-// by its most active member, so a settled coordinator never hides live work below finished rows.
 export function ordered(children: readonly Child[]): OrderedRow[] {
-  const ids = new Set<string>()
-  for (const child of children) ids.add(child.id)
-
-  const roots: Child[] = []
-  const leavesByParent = new Map<string, Child[]>()
-  for (const child of children) {
-    if (child.parent === undefined || !ids.has(child.parent)) {
-      roots.push(child)
-    } else {
-      const list = leavesByParent.get(child.parent)
-      if (list === undefined) leavesByParent.set(child.parent, [child])
-      else list.push(child)
-    }
-  }
-
-  const rankByRoot = new Map<string, number>()
-  for (const root of roots) {
-    let best = STATUS_ORDER[root.status]
-    const leaves = leavesByParent.get(root.id)
-    if (leaves !== undefined) {
-      for (const leaf of leaves) {
-        const order = STATUS_ORDER[leaf.status]
-        if (order < best) best = order
-      }
-    }
-    rankByRoot.set(root.id, best)
-  }
-
-  roots.sort((left, right) => rankByRoot.get(left.id)! - rankByRoot.get(right.id)! || byStatus(left, right))
-
-  const result: OrderedRow[] = []
-  for (const root of roots) {
-    const live = rankByRoot.get(root.id)! <= STATUS_ORDER.waiting
-    result.push({ child: root, leaf: false, live })
-    const leaves = leavesByParent.get(root.id)
-    if (leaves !== undefined) {
-      leaves.sort(byStatus)
-      for (const child of leaves) result.push({ child, leaf: true, live })
-    }
-  }
-  return result
+  return children.toSorted(byStatus).map(child => ({ child, live: isActive(child) }))
 }
 
 const elapsed = (child: Child, now: number): number => (child.completedAt ?? now) - child.startedAt
@@ -159,18 +114,17 @@ type RowTemplate =
 
 function compileChildRow(
   theme: Theme,
-  row: { readonly child: Child; readonly leaf: boolean },
+  row: { readonly child: Child },
   columns: Columns,
   width: number,
   now: number,
   dot: string,
-  leafStyled: string,
 ): RowTemplate {
-  const { child, leaf } = row
+  const { child } = row
   const narrow = width < NARROW
   const childTitle = title(child)
   const titleWidth = plainWidth(childTitle)
-  const rawLeadWidth = (leaf ? LEAF_WIDTH : 0) + 3 + titleWidth
+  const rawLeadWidth = 3 + titleWidth
   const leadPad = rawLeadWidth < columns.lead ? ' '.repeat(columns.lead - rawLeadWidth) : ''
   const leadWidth = rawLeadWidth + leadPad.length
   const leadAfterGlyph = `  ${theme.bold(theme.fg(isActive(child) ? 'accent' : 'muted', childTitle))}${leadPad}`
@@ -216,14 +170,13 @@ function compileChildRow(
   const gap = Math.max(2, width - leftWidth - right.width)
   const tail = `${leadAfterGlyph}${middle}${' '.repeat(gap)}${right.text}`
   const fits = leftWidth + gap + right.width <= width
-  const before = leaf ? leafStyled : ''
 
   if (child.status === 'running') {
     return fits
-      ? { kind: 'spinner', before, after: tail }
-      : { kind: 'truncated-spinner', before, after: tail, width }
+      ? { kind: 'spinner', before: '', after: tail }
+      : { kind: 'truncated-spinner', before: '', after: tail, width }
   }
-  const line = `${before}${glyph(theme, child.status, 0)}${tail}`
+  const line = `${glyph(theme, child.status, 0)}${tail}`
   return { kind: 'static', line: fits ? line : truncateToWidth(line, width, '…') }
 }
 
@@ -268,8 +221,8 @@ function compileTemplates(
   const hidden = rows.slice(LIST_ROWS).map(row => row.child)
   let maxLead = 0
   let maxTask = 0
-  for (const { child, leaf } of shown) {
-    const lead = (leaf ? LEAF_WIDTH : 0) + 3 + plainWidth(title(child))
+  for (const { child } of shown) {
+    const lead = 3 + plainWidth(title(child))
     if (lead > maxLead) maxLead = lead
     const task = plainWidth(taskText(child.taskId))
     if (task > maxTask) maxTask = task
@@ -279,8 +232,7 @@ function compileTemplates(
     task: Math.min(width < NARROW ? TASK_COLUMNS.narrow : TASK_COLUMNS.wide, maxTask),
   }
   const dot = theme.fg('dim', ' · ')
-  const leafStyled = theme.fg('dim', LEAF)
-  const templates: RowTemplate[] = shown.map(row => compileChildRow(theme, row, columns, width, now, dot, leafStyled))
+  const templates: RowTemplate[] = shown.map(row => compileChildRow(theme, row, columns, width, now, dot))
   const commands = view.commands.running
   // Running commands close the live rows, above the settled ones and the overflow.
   if (commands > 0) {

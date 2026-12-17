@@ -10,7 +10,6 @@ export const SPINNER_INTERVAL_MS = 100
 
 export interface Role {
   readonly skill?: string
-  readonly coordinator?: boolean
   readonly access?: string
 }
 
@@ -134,7 +133,7 @@ export const plainDeep = (value: unknown, clean: (value: string) => string = pla
 }
 
 export const title = (role: Role): string =>
-  role.skill ?? (role.coordinator === true ? 'coordinator' : role.access === 'write' ? 'writer' : 'reader')
+  role.skill ?? (role.access === 'write' ? 'writer' : 'reader')
 
 export const taskText = (taskId: string): string => taskId.replaceAll('-', ' ')
 
